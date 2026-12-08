@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # <SEC_SCRIPT_MARKER_v2.3>
-# v1.sh - Linux 基础安全加固 (v41.0)
+# Linux 基础安全加固
 
 export LC_ALL=C
 export DEBIAN_FRONTEND=noninteractive
@@ -142,13 +142,13 @@ handle_lock() {
 }
 
 # --- 平台适配、APT 镜像测速与 BBR ---
-V1_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+MODULE_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 for dependency in lib/platform.sh lib/apt.sh lib/bbr.sh lib/apt-rewrite.awk; do
-    [ -r "$V1_DIR/$dependency" ] || { ui_fail "缺少 $dependency，请从 install.sh 更新 v1。"; return 1 2>/dev/null || exit 1; }
+    [ -r "$MODULE_DIR/$dependency" ] || { ui_fail "缺少 $dependency，请从 install.sh 更新基础加固模块。"; return 1 2>/dev/null || exit 1; }
 done
-source "$V1_DIR/lib/platform.sh"
-source "$V1_DIR/lib/apt.sh"
-source "$V1_DIR/lib/bbr.sh"
+source "$MODULE_DIR/lib/platform.sh"
+source "$MODULE_DIR/lib/apt.sh"
+source "$MODULE_DIR/lib/bbr.sh"
 
 load_os_release() {
     [ -r /etc/os-release ] || return 1
@@ -156,7 +156,7 @@ load_os_release() {
     OS_ID="${ID:-}"; OS_VERSION_ID="${VERSION_ID:-}"
     OS_CODENAME="${VERSION_CODENAME:-${UBUNTU_CODENAME:-}}"
     OS_ID_LIKE="${ID_LIKE:-}"
-    load_platform_adapter "$V1_DIR" || return 1
+    load_platform_adapter "$MODULE_DIR" || return 1
 }
 is_debian_like() { [ "${SEC_PLATFORM:-}" = debian ] || [ "${SEC_PLATFORM:-}" = ubuntu ]; }
 detect_apt_codename() { platform_apt_policy && printf '%s\n' "$APT_CODENAME"; }
@@ -270,7 +270,7 @@ init_audit() {
     add_item "系统资源限制优化" "提升系统高并发处理能力" "无" "grep -q 'soft nofile 65535' /etc/security/limits.conf" "FALSE"
     add_item "安装装机必备软件" "预装 curl/wget/vim/git/网络诊断工具" "占用少量磁盘空间" "command -v curl >/dev/null && command -v wget >/dev/null && command -v vim >/dev/null && command -v git >/dev/null && command -v ping >/dev/null && command -v nslookup >/dev/null" "FALSE"
 
-    # 2. SSH 安全（仅保留低锁死风险项；关闭密码/Root 登录请使用 v2.sh 手动确认流程）
+    # 2. SSH 安全（仅保留低锁死风险项；关闭密码/Root 登录请使用 ssh-policy.sh 手动确认流程）
     add_item "开启公钥认证支持" "允许使用密钥登录系统" "无" "has_sshd_config && grep -q '^PubkeyAuthentication yes' \"$SSHD_CONFIG\"" "FALSE"
     add_item "禁止 SSH 空密码" "防止远程直接入侵系统" "无" "has_sshd_config && grep -q '^PermitEmptyPasswords no' \"$SSHD_CONFIG\"" "FALSE"
     add_item "SSH 空闲超时(10m)" "防范管理员会话被劫持" "长时间不操作会自动断开" "has_sshd_config && grep -q '^ClientAliveInterval 600' \"$SSHD_CONFIG\"" "FALSE"
@@ -302,9 +302,9 @@ init_audit() {
 # 文件末尾（末尾可能属于 Match 块，也可能被前面的 Include 覆盖）。
 apply_ssh_setting() (
     local config="$SSHD_CONFIG" library backup_dir
-    library="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/v2.sh"
-    [ -f "$library" ] || { ui_fail "缺少 v2.sh，请先下载 SSH 策略中心。"; return 1; }
-    # shellcheck source=v2.sh
+    library="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/ssh-policy.sh"
+    [ -f "$library" ] || { ui_fail "缺少 ssh-policy.sh，请先下载 SSH 策略中心。"; return 1; }
+    # shellcheck source=ssh-policy.sh
     source "$library"
     SSHD_CONFIG="$config"
     backup_dir=$(create_ssh_backup "basic-hardening") || return 1
@@ -364,7 +364,7 @@ EOF
 # --- 核心逻辑调整 ---
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 [ "$(id -u)" -eq 0 ] || { ui_fail "请以 root 运行本脚本。"; exit 1; }
-load_platform_adapter "$V1_DIR" || exit 1
+load_platform_adapter "$MODULE_DIR" || exit 1
 init_network_insight
 init_audit
 init_bbr_variants || true

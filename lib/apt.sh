@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # <SEC_SCRIPT_MARKER_v2.3>
-# Loaded by v1. It ranks only Tsinghua, Aliyun and Tencent, then validates the
+# Loaded by system-hardening.sh. It ranks only Tsinghua, Aliyun and Tencent, then validates the
 # chosen candidate with apt's signature/index checks before changing /etc/apt.
 APT_ETC="${APT_ETC:-/etc/apt}"
 APT_BACKUP_ROOT="${APT_BACKUP_ROOT:-/var/backups/sec-toolbox/apt}"
@@ -71,7 +71,7 @@ prepare_apt_candidate() {
         [ -f "$dest" ] || continue
         awk -v format="${dest##*.}" -v distro="$SEC_OS_ID" -v codename="$APT_CODENAME" \
             -v mirror="$mirror" -v security="$APT_SECURITY" -v matched_file="$stage/matched" \
-            -f "$V1_DIR/lib/apt-rewrite.awk" "$dest" > "$stage/rewrite" || return 1
+            -f "$MODULE_DIR/lib/apt-rewrite.awk" "$dest" > "$stage/rewrite" || return 1
         cat "$stage/rewrite" > "$dest" || return 1
     done
     [ -f "$stage/matched" ] || { ui_fail "没有识别到可安全修改的发行版源，未修改系统。"; return 1; }

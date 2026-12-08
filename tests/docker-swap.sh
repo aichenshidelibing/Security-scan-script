@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 TMP=$(mktemp -d)
 trap 'rm -rf -- "$TMP"' EXIT
-source "$ROOT/v5.sh"
+source "$ROOT/docker-swap.sh"
 ui_info() { :; }; ui_ok() { :; }; ui_warn() { :; }; ui_fail() { echo "$*" >&2; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 eq() { [ "$1" = "$2" ] || fail "$3: got [$1], expected [$2]"; }
@@ -210,11 +210,11 @@ echo 'PASS: RPM source rendering and package signature enforcement'
 echo 'PASS: Docker official-first fallback, retained valid repo, complete failure, existing runtime refusal'
 (
     source "$ROOT/install.sh"
-    download_script() { printf '%s\n' "$1" >> "$TMP/v5-downloads"; }
-    download_module v5.sh
-    for part in lib/platform.sh lib/docker.sh lib/swap.sh v5.sh; do grep -qx "$part" "$TMP/v5-downloads"; done
-    eq "$(wc -l < "$TMP/v5-downloads" | tr -d ' ')" 4 'V5 dependencies'
+    download_script() { printf '%s\n' "$1" >> "$TMP/docker-swap-downloads"; }
+    download_module docker-swap.sh
+    for part in lib/platform.sh lib/docker.sh lib/swap.sh docker-swap.sh; do grep -qx "$part" "$TMP/docker-swap-downloads"; done
+    eq "$(wc -l < "$TMP/docker-swap-downloads" | tr -d ' ')" 4 'Docker / Swap dependencies'
 )
-echo 'PASS: V5 installer downloads all required dependencies'
-for file in "$ROOT/v5.sh" "$ROOT/lib/docker.sh" "$ROOT/lib/swap.sh" "$ROOT/install.sh"; do bash -n "$file"; done
+echo 'PASS: Docker / Swap installer downloads all required dependencies'
+for file in "$ROOT/docker-swap.sh" "$ROOT/lib/docker.sh" "$ROOT/lib/swap.sh" "$ROOT/install.sh"; do bash -n "$file"; done
 echo 'All Docker/Swap tests passed.'

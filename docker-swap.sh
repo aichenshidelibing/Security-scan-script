@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
 # <SEC_SCRIPT_MARKER_v2.3>
 # Docker and Swap utility. No action until explicitly selected and confirmed.
-V5_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd) || exit 1
+MODULE_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd) || exit 1
 ui_info() { printf '[INFO] %s\n' "$*"; }
 ui_ok() { printf '[ OK ] %s\n' "$*"; }
 ui_warn() { printf '[WARN] %s\n' "$*"; }
 ui_fail() { printf '[FAIL] %s\n' "$*" >&2; }
 confirm_action() { local input; read -rp "请输入 $1 确认（其他输入取消）: " input && [ "$input" = "$1" ]; }
 for dependency in lib/platform.sh lib/docker.sh lib/swap.sh; do
-    [ -r "$V5_DIR/$dependency" ] || { ui_fail "缺少 $dependency，请从 install.sh 下载 V5。"; return 1 2>/dev/null || exit 1; }
-    source "$V5_DIR/$dependency"
+    [ -r "$MODULE_DIR/$dependency" ] || { ui_fail "缺少 $dependency，请从 install.sh 下载 Docker / Swap 模块。"; return 1 2>/dev/null || exit 1; }
+    source "$MODULE_DIR/$dependency"
 done
 
-v5_main() {
+docker_swap_main() {
     [ "$(id -u)" -eq 0 ] || { ui_fail '请以 root 运行。'; return 1; }
     export LC_ALL=C
     local choice
@@ -34,4 +34,4 @@ v5_main() {
         esac
     done
 }
-if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then v5_main; fi
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then docker_swap_main; fi

@@ -9,10 +9,11 @@
 | 脚本 | 模块 | 作用 | 默认风险 |
 |------|------|------|----------|
 | `install.sh` | 主控台 | 下载/更新、运行子脚本、本地自检、清理工具脚本 | 低 |
-| `v1.sh` | 基础安全加固 | APT 源自动优化、基础工具兼容安装、BBR、SSH 低风险项、权限、内核、日志、Fail2ban | 中，交互确认 |
-| `v2.sh` | SSH 策略中心 | 生成/部署 ED25519 密钥、修改 SSH 端口、密码登录策略、Root 登录策略、备份回滚 | 高，强确认 |
-| `v3.sh` | 禁 Ping 管理 | 通过 sysctl / 防火墙管理 ICMP Echo | 中 |
-| `v5.sh` | Docker / Swap | Docker 安装源兜底、可信镜像配置、Swap 规划与创建 | 高，逐项确认 |
+| `system-hardening.sh` | 基础安全加固 | APT 源自动优化、基础工具兼容安装、BBR、SSH 低风险项、权限、内核、日志、Fail2ban | 中，交互确认 |
+| `ssh-policy.sh` | SSH 策略中心 | 生成/部署 ED25519 密钥、修改 SSH 端口、密码登录策略、Root 登录策略、备份回滚 | 高，强确认 |
+| `ping-control.sh` | 禁 Ping 管理 | 通过 sysctl / 防火墙管理 ICMP Echo | 中 |
+| `network-acceleration.sh` | 网络加速 | 安装 WARP、配置 GitHub 加速源 | 中，逐项确认 |
+| `docker-swap.sh` | Docker / Swap | Docker 安装源兜底、可信镜像配置、Swap 规划与创建 | 高，逐项确认 |
 
 ## 快速开始
 
@@ -36,10 +37,10 @@ chmod +x install.sh
 
 ## 推荐使用流程
 
-1. 运行 `v1.sh` 时按需选择项目；APT 源优化会自动备份、测速选择镜像并保留官方源兜底。
-2. 如需修改 SSH 端口、关闭 SSH 密码登录或调整 Root 登录，请使用 `v2.sh` 的 SSH 策略中心。
-3. 使用 `v2.sh` 执行高风险 SSH 策略前，务必保留当前窗口并新开 SSH 窗口测试登录成功。
-4. 使用 `v3.sh` 禁 Ping 前，确认云厂商安全组、防火墙策略与你的监控方式兼容。
+1. 运行 `system-hardening.sh` 时按需选择项目；APT 源优化会自动备份、测速选择镜像并保留官方源兜底。
+2. 如需修改 SSH 端口、关闭 SSH 密码登录或调整 Root 登录，请使用 `ssh-policy.sh` 的 SSH 策略中心。
+3. 使用 `ssh-policy.sh` 执行高风险 SSH 策略前，务必保留当前窗口并新开 SSH 窗口测试登录成功。
+4. 使用 `ping-control.sh` 禁 Ping 前，确认云厂商安全组、防火墙策略与你的监控方式兼容。
 
 ## 主控台菜单
 
@@ -48,6 +49,7 @@ chmod +x install.sh
 - `[1]` 基础管家：APT 源优化、基础软件、低风险系统加固。
 - `[2]` SSH 策略中心：密钥部署、改端口、密码登录、Root 登录和回滚。
 - `[3]` 网络隐身：管理禁 Ping 策略。
+- `[4]` 网络加速：安装 WARP、配置 GitHub 加速源。
 - `[5]` Docker / Swap：按需安装 Docker、配置可信镜像和创建交换文件。
 - `[7]` 本地自检：检查脚本 Bash 语法。
 - `[8]` 智能清理：清理本工具箱子脚本。
@@ -58,7 +60,7 @@ chmod +x install.sh
 修改脚本后建议先运行：
 
 ```bash
-for script in install.sh v1.sh v2.sh v3.sh v4.sh v5.sh lib/*.sh platforms/*.sh tests/*.sh; do
+for script in install.sh system-hardening.sh ssh-policy.sh ping-control.sh network-acceleration.sh docker-swap.sh lib/*.sh platforms/*.sh tests/*.sh; do
     bash -n "$script" || exit 1
 done
 awk -f lib/apt-rewrite.awk /dev/null
@@ -70,7 +72,7 @@ bash tests/regression.sh
 如果已安装 shellcheck，也可以进一步检查：
 
 ```bash
-shellcheck install.sh v1.sh v2.sh v3.sh v4.sh
+shellcheck install.sh system-hardening.sh ssh-policy.sh ping-control.sh network-acceleration.sh docker-swap.sh
 ```
 
 回归测试使用临时目录和模拟服务命令，不会修改系统 SSH、防火墙或安装软件；
@@ -97,7 +99,7 @@ shellcheck install.sh v1.sh v2.sh v3.sh v4.sh
 
 ## Debian/Ubuntu 兼容说明
 
-`v1.sh` 会对常见工具做包名映射，例如：
+`system-hardening.sh` 会对常见工具做包名映射，例如：
 
 - `fuser` → `psmisc`
 - `ping` → `iputils-ping`
@@ -148,7 +150,7 @@ APT 换源默认不选中；签名检查始终保留，不使用 `trusted=yes` �
 
 ```text
 install.sh                 系统识别、下载和主菜单
-v1.sh                      公共基础加固
+system-hardening.sh      基础加固（APT / Debian / Ubuntu 适配）
 lib/platform.sh            发行版白名单和适配加载
 lib/apt.sh                 三家镜像排序、验证和回滚
 lib/apt-rewrite.awk         保留原格式的源改写
@@ -156,11 +158,14 @@ lib/bbr.sh                 当前内核 BBR 检测与配置
 platforms/debian.sh         Debian 版本、仓库和架构规则
 platforms/ubuntu.sh         Ubuntu LTS / ubuntu-ports 规则
 platforms/rhel.sh           RPM 系隔离边界，保留厂商仓库
-v2.sh / v3.sh / v4.sh       公共模块，不复制为多套
+ssh-policy.sh            SSH 策略中心
+ping-control.sh          Ping 管理
+network-acceleration.sh  WARP 与 GitHub 加速源
+docker-swap.sh           Docker 与 Swap 管理
 ```
 
 安装器先读取 `/etc/os-release`，只下载当前系统的一个适配文件及公共依赖。
-直接使用 `v1.sh` 必须保留 `lib/` 和相应 `platforms/` 文件；旧版单文件部署请从下载中心更新。
+直接使用 `system-hardening.sh` 必须保留 `lib/` 和相应 `platforms/` 文件。已有旧版安装器仍引用旧模块名，请按“快速开始”重新获取 `install.sh`。
 `--local` 不下载缺失依赖。下载校验检查标记与语法，不等同于密码学签名校验。
 
 ### 查阅资料
@@ -173,10 +178,10 @@ v2.sh / v3.sh / v4.sh       公共模块，不复制为多套
 - [Teddysun BBR](https://github.com/teddysun/across/blob/master/bbr.sh)
 - [Linux-NetSpeed](https://github.com/ylx2016/Linux-NetSpeed)
 
-## Docker / Swap（V5）
+## Docker / Swap 管理
 
 主菜单 `[9] → [5]` 下载模块和依赖，再从主菜单 `[5]` 打开。
-完整仓库也可运行 `sudo bash v5.sh`，需保留 `lib/platform.sh`、`lib/docker.sh`、`lib/swap.sh`。
+完整仓库也可运行 `sudo bash docker-swap.sh`，需保留 `lib/platform.sh`、`lib/docker.sh`、`lib/swap.sh`。
 
 ### Docker 安装
 
@@ -192,7 +197,7 @@ v2.sh / v3.sh / v4.sh       公共模块，不复制为多套
 - 安装后启用服务并检查 `docker info` / `docker compose version`。不自动拉取或运行测试镜像。
 - Docker 安装/发布容器端口可能改变防火墙行为，尤其注意 UFW；请检查安全组及 Docker 防火墙策略。
 - 包安装失败可能留下已安装的依赖；保留已验证仓库与日志，不声称能完整回滚包管理器事务。
-  记录在 `/var/backups/sec-toolbox/docker/`。若系统基础源本身失效，请先用 V1 修复。
+  记录在 `/var/backups/sec-toolbox/docker/`。若系统基础源本身失效，请先用 `system-hardening.sh` 修复。
 
 ### Docker Hub 镜像加速
 
@@ -233,11 +238,11 @@ API 可达不代表所有镜像层均可下载，也不保证镜像代理行为�
 
 以下操作可能影响远程登录或业务连通性，请谨慎执行：
 
-- `v2.sh` 中关闭 SSH 密码登录
-- `v3.sh` 中修改防火墙/禁 Ping
+- `ssh-policy.sh` 中关闭 SSH 密码登录
+- `ping-control.sh` 中修改防火墙/禁 Ping
 - 手动修改 SSH 端口、禁止 root 登录、改写 DNS、清理 SUID、限制编译器或自动更新系统组件
 
-为降低误用风险，上述高破坏性项目不再放入 `v1.sh` 一键加固列表。
+为降低误用风险，上述高破坏性项目不再放入 `system-hardening.sh` 一键加固列表。
 
 ## 免责声明
 

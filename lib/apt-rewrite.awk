@@ -45,6 +45,7 @@ function emit(uris,suites,    i,key,skip) {
 }
 function stanza(    f,key,i,n,urls,ns,suites,known,other,normal,sec,duplicates) {
     if (!count) return
+    delete f
     for (i=1;i<=count;i++) {
         if(lines[i] ~ /^[A-Za-z][A-Za-z-]*:/) {
             key=tolower(lines[i]); sub(/:.*/,"",key)

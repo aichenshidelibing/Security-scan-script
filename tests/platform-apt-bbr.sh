@@ -28,7 +28,7 @@ eq "$APT_REPO" ubuntu 'x86 repository'
 echo 'PASS: 11 platform fixtures, derivative rejection, Ubuntu ARM/x86 routing'
 
 source "$ROOT/lib/apt.sh"
-V1_DIR=$ROOT
+MODULE_DIR=$ROOT
 APT_ETC="$TMP/apt"
 APT_BACKUP_ROOT="$TMP/backups"
 SEC_OS_ID=ubuntu
@@ -48,9 +48,28 @@ Components: main
 Signed-By: /opt/vendor.gpg
 CONFIG
 printf 'deb [signed-by=/opt/vendor.gpg] https://vendor.example/repo stable main\n' > "$APT_ETC/sources.list.d/vendor.list"
+mkdir -p "$TMP/incomplete-apt/sources.list.d"
+cat > "$TMP/incomplete-apt/sources.list.d/incomplete.sources" <<'CONFIG'
+Types: deb
+URIs: http://archive.ubuntu.com/ubuntu
+Suites: noble
+Components: main
+Enabled: no
+
+Types: deb
+Enabled: yes
+Components: main
+CONFIG
 cp "$APT_ETC/sources.list.d/ubuntu.sources" "$TMP/original"
 cp "$APT_ETC/sources.list.d/vendor.list" "$TMP/vendor"
 prepare_apt_candidate "$TMP/stage" https://mirrors.aliyun.com/ubuntu
+(
+    APT_ETC="$TMP/incomplete-apt"
+    if prepare_apt_candidate "$TMP/incomplete-stage" https://mirrors.aliyun.com/ubuntu >/dev/null 2>&1; then
+        fail 'incomplete stanza inherited fields from preceding disabled stanza'
+    fi
+    [ ! -f "$TMP/incomplete-stage/matched" ] || fail 'incomplete stanza marked as a recognized source'
+)
 grep -q '^URIs: https://mirrors.aliyun.com/ubuntu$' "$TMP/stage/etc/sources.list.d/ubuntu.sources"
 grep -q '^URIs: https://security.ubuntu.com/ubuntu$' "$TMP/stage/etc/sources.list.d/ubuntu.sources"
 grep -q '^Suites: noble-security$' "$TMP/stage/etc/sources.list.d/ubuntu.sources"
@@ -181,7 +200,7 @@ echo 'PASS: BBR module discovery, selection, persistence, rollback, conflicts, c
     # download_module reloads platform helper; mock source only for that helper.
     source() { if [ "$1" != ./lib/platform.sh ]; then builtin source "$@"; fi; }
     download_script() { printf '%s\n' "$1" >> "$TMP/downloaded"; }
-    download_module v1.sh
+    download_module system-hardening.sh
     grep -qx platforms/ubuntu.sh "$TMP/downloaded"
     if grep -qE 'platforms/(debian|rhel)' "$TMP/downloaded"; then fail 'unneeded adapter downloaded'; fi
 )

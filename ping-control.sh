@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # <SEC_SCRIPT_MARKER_v2.3>
-# v3.sh - 服务器禁Ping管理工具 (v5.2 智慧感知完整版)
+# 服务器禁 Ping 管理工具
 # 特性：内核+防火墙双重屏蔽 | 默认手动翻转 | 自适应UI | 逻辑返回主菜单
 
 set -u

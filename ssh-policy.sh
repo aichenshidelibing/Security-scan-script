@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # <SEC_SCRIPT_MARKER_v2.3>
-# v2.sh - SSH 密钥与登录策略中心 (v4.0 安全确认版)
+# SSH 密钥与登录策略中心
 # 特性：ED25519密钥 | SSH端口 | 密码登录 | Root登录策略 | 配置备份 | sshd校验 | 失败回滚
 
 set -u

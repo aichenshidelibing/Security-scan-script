@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # <SEC_SCRIPT_MARKER_v2.3>
-# SEC_TOOLBOX_VERSION=4.2.0
-# install.sh - Linux 安全工具箱主控台 (v4.0 增强版)
-# 特性：版本自检 | 本地模式 | BBR 多版本 | v4 出口加速中心 | 统一 emoji
+# SEC_TOOLBOX_VERSION=4.3.0
+# install.sh - Linux 安全工具箱主控台
+# 特性：版本自检 | 本地模式 | BBR 多版本 | 网络加速中心 | 统一 emoji
 
 export LC_ALL=C
 # 子脚本与下载目标始终相对于主控台，而不是调用者的当前目录。
@@ -27,7 +27,7 @@ export SEC_LOCAL_MODE
 GITHUB_BASE="https://gh-proxy.org/raw.githubusercontent.com/aichenshidelibing/Security-scan-script/main"
 GITHUB_RAW_BASE="https://github.com/aichenshidelibing/Security-scan-script/raw/refs/heads/main"
 TAG_MARKER="<SEC_SCRIPT_MARKER_v2.3>"
-SEC_TOOLBOX_VERSION="${SEC_TOOLBOX_VERSION:-4.2.0}"
+SEC_TOOLBOX_VERSION="${SEC_TOOLBOX_VERSION:-4.3.0}"
 SEC_TOOLBOX_VERSION_URL="${SEC_TOOLBOX_VERSION_URL:-$GITHUB_BASE/install.sh}"
 SEC_UPDATE_CHECK="${SEC_UPDATE_CHECK:-1}"
 
@@ -85,12 +85,12 @@ show_dashboard() {
 download_script() {
     local name="$1"
     case "$name" in
-        v[1-5].sh|lib/docker.sh|lib/swap.sh|lib/platform.sh|lib/apt.sh|lib/bbr.sh|lib/apt-rewrite.awk|platforms/debian.sh|platforms/ubuntu.sh|platforms/rhel.sh) ;;
+        system-hardening.sh|ssh-policy.sh|ping-control.sh|network-acceleration.sh|docker-swap.sh|lib/docker.sh|lib/swap.sh|lib/platform.sh|lib/apt.sh|lib/bbr.sh|lib/apt-rewrite.awk|platforms/debian.sh|platforms/ubuntu.sh|platforms/rhel.sh) ;;
         *) ui_fail "无效组件路径: $name"; return 1 ;;
     esac
     local url="${GITHUB_BASE}/${name}" mirror
     local mirror_file="${SEC_GITHUB_ACCEL_FILE:-/etc/sec-toolbox/github-mirrors}"
-    # v4 保存的首选源在下一次下载时生效；按数据读取，绝不 source 配置。
+    # 网络加速模块保存的首选源在下一次下载时生效；按数据读取，绝不 source 配置。
     if [ -f "$mirror_file" ]; then
         while IFS= read -r mirror || [ -n "$mirror" ]; do
             [[ "$mirror" =~ ^https://[^[:space:]]+$ ]] || continue
@@ -145,16 +145,16 @@ ensure_platform() {
 }
 download_module() {
     local name="$1" part
-    if [ "$name" = v5.sh ]; then
+    if [ "$name" = docker-swap.sh ]; then
         for part in lib/platform.sh lib/docker.sh lib/swap.sh; do
             download_script "$part" || return 1
         done
     fi
-    if [ "$name" = v1.sh ]; then
+    if [ "$name" = system-hardening.sh ]; then
         download_script lib/platform.sh || return 1
         source ./lib/platform.sh
         detect_platform || return 1
-        for part in lib/apt.sh lib/bbr.sh lib/apt-rewrite.awk "platforms/$SEC_PLATFORM.sh" v2.sh; do
+        for part in lib/apt.sh lib/bbr.sh lib/apt-rewrite.awk "platforms/$SEC_PLATFORM.sh" ssh-policy.sh; do
             download_script "$part" || return 1
         done
     fi
@@ -190,7 +190,7 @@ check_update() {
 
 # --- 本地自检：语法与基础完整性 ---
 self_check() {
-    local scripts="install.sh v1.sh v2.sh v3.sh v4.sh v5.sh lib/docker.sh lib/swap.sh lib/platform.sh lib/apt.sh lib/bbr.sh platforms/${SEC_PLATFORM:-unknown}.sh"
+    local scripts="install.sh system-hardening.sh ssh-policy.sh ping-control.sh network-acceleration.sh docker-swap.sh lib/docker.sh lib/swap.sh lib/platform.sh lib/apt.sh lib/bbr.sh platforms/${SEC_PLATFORM:-unknown}.sh"
     local failed=0 err
     err=$(mktemp) || return 1
 
@@ -230,12 +230,12 @@ menu_download() {
         show_dashboard
         echo -e "${BOLD}下载/更新中心${RESET}"
         ui_line
-        echo " [1] 下载 v1.sh (全能管家/修复)"
-        echo " [2] 下载 v2.sh (SSH密钥配置)"
-        echo " [3] 下载 v3.sh (网络隐身/禁Ping)"
+        echo " [1] 下载 system-hardening.sh (全能管家/修复)"
+        echo " [2] 下载 ssh-policy.sh (SSH密钥配置)"
+        echo " [3] 下载 ping-control.sh (网络隐身/禁Ping)"
         ui_line
-        echo " [4] 拉取 v4.sh (WARP + GitHub加速源自动配置 - 按需)"
-        echo " [5] 下载 v5.sh (Docker / Swap 管理 - 按需)"
+        echo " [4] 拉取 network-acceleration.sh (WARP + GitHub加速源自动配置 - 按需)"
+        echo " [5] 下载 docker-swap.sh (Docker / Swap 管理 - 按需)"
         echo " [a] 一键更新所有脚本 (All)"
         echo " [q] 返回主菜单"
         ui_line
@@ -243,11 +243,13 @@ menu_download() {
         read -r dl_choice
 
         case "$dl_choice" in
-            [1-3]) download_module "v${dl_choice}.sh"; sleep 1 ;;
-            4) download_script "v4.sh"; sleep 1 ;;
-            5) download_module "v5.sh"; sleep 1 ;;
+            1) download_module "system-hardening.sh"; sleep 1 ;;
+            2) download_module "ssh-policy.sh"; sleep 1 ;;
+            3) download_module "ping-control.sh"; sleep 1 ;;
+            4) download_script "network-acceleration.sh"; sleep 1 ;;
+            5) download_module "docker-swap.sh"; sleep 1 ;;
             a|A) local failed=0
-                for s in v1.sh v2.sh v3.sh v4.sh v5.sh; do download_module "$s" || failed=1; done
+                for s in system-hardening.sh ssh-policy.sh ping-control.sh network-acceleration.sh docker-swap.sh; do download_module "$s" || failed=1; done
                 if [ "$failed" -eq 0 ]; then ui_ok "同步完成。"; else ui_fail "部分脚本下载失败，已保留原文件。"; fi
                 sleep 1; return ;;
             q|Q) return ;;
@@ -294,15 +296,15 @@ main_menu() {
         
         echo -e "${BOLD}工具列表${RESET}"
         ui_line
-        printf " [1] %-30s [状态: %s]\n" "基础管家 (v1.sh)" "$(st v1.sh)"
+        printf " [1] %-30s [状态: %s]\n" "基础管家 (system-hardening.sh)" "$(st system-hardening.sh)"
         echo -e "     ${GREY}└─ APT源优化 / 基础工具 / SSH低风险项 / 权限与日志修复${RESET}"
-        printf " [2] %-30s [状态: %s]\n" "SSH策略中心 (v2.sh)" "$(st v2.sh)"
+        printf " [2] %-30s [状态: %s]\n" "SSH策略中心 (ssh-policy.sh)" "$(st ssh-policy.sh)"
         echo -e "     ${GREY}└─ 密钥部署 / 改端口 / 密码登录 / Root登录策略 / 回滚${RESET}"
-        printf " [3] %-30s [状态: %s]\n" "网络隐身 (v3.sh)" "$(st v3.sh)"
+        printf " [3] %-30s [状态: %s]\n" "网络隐身 (ping-control.sh)" "$(st ping-control.sh)"
         echo -e "     ${GREY}└─ 开启或关闭禁 Ping / 隐藏服务器存活状态${RESET}"
-        [ -f "v4.sh" ] && { printf " [4] %-30s [状态: %s]\n" "出口与加速源 (v4.sh)" "$(st v4.sh)"; echo -e "     ${GREY}└─ WARP 安装 / GitHub 镜像源自动配置${RESET}"; }
+        [ -f "network-acceleration.sh" ] && { printf " [4] %-30s [状态: %s]\n" "出口与加速源 (network-acceleration.sh)" "$(st network-acceleration.sh)"; echo -e "     ${GREY}└─ WARP 安装 / GitHub 镜像源自动配置${RESET}"; }
         ui_line
-        printf " [5] %-30s [状态: %s]\n" "Docker / Swap (v5.sh)" "$(st v5.sh)"
+        printf " [5] %-30s [状态: %s]\n" "Docker / Swap (docker-swap.sh)" "$(st docker-swap.sh)"
         echo -e "     ${GREY}└─ Docker 安装源自动兜底 / 可信镜像配置 / Swap 容量建议${RESET}"
         echo " [7] 本地自检 (检查脚本语法)"
         echo " [8] 智能清理 (清理所有工具脚本)"
@@ -314,7 +316,14 @@ main_menu() {
 
         case "$CHOICE" in
             [1-5])
-                local S="v${CHOICE}.sh"
+                local S
+                case "$CHOICE" in
+                    1) S=system-hardening.sh ;;
+                    2) S=ssh-policy.sh ;;
+                    3) S=ping-control.sh ;;
+                    4) S=network-acceleration.sh ;;
+                    5) S=docker-swap.sh ;;
+                esac
                 if [ -f "$S" ]; then bash ./"$S"
                 else ui_fail "$S 缺失，请先选 9 进入下载中心。"; sleep 2; fi ;;
             7) self_check ;;
@@ -336,17 +345,16 @@ printf "检测到: %s %s (%s)，适配: %s\n" "$SEC_OS_ID" "$SEC_OS_VERSION" "$S
 # 启动预检查：检测远端版本
 [ "$SEC_LOCAL_MODE" = 1 ] || check_update
 
-# v1/v2 默认自动下载；v3 按需；v4 按需（主菜单不出现）
+# 基础加固与 SSH 策略默认自动下载；其他模块按需获取。
 NEED_INIT=0
-for core in v1.sh v2.sh lib/apt.sh lib/bbr.sh lib/apt-rewrite.awk "platforms/$SEC_PLATFORM.sh"; do
+for core in system-hardening.sh ssh-policy.sh lib/apt.sh lib/bbr.sh lib/apt-rewrite.awk "platforms/$SEC_PLATFORM.sh"; do
     [ ! -f "$core" ] && NEED_INIT=1
 done
 
 if [ "$NEED_INIT" = 1 ] && [ "$SEC_LOCAL_MODE" != 1 ]; then
     show_dashboard
     echo -e "${YELLOW}${I_WARN} 检测到核心组件缺失，正在进行初始化下载...${RESET}"
-    download_module "v1.sh" || exit 1
-    download_script "v2.sh" || exit 1
+    download_module "system-hardening.sh" || exit 1
     sleep 1
 fi
 

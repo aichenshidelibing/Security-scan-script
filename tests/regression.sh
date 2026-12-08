@@ -9,7 +9,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 assert_eq() { [ "$1" = "$2" ] || fail "${3:-assertion}: expected [$2], got [$1]"; }
 
 (
-    source "$ROOT/v2.sh"
+    source "$ROOT/ssh-policy.sh"
     SSHD_CONFIG="$TMP/sshd_config"
     SSHD_DROPIN_DIR="$TMP/sshd_config.d"
     SSHD_DROPIN_FILE="$SSHD_DROPIN_DIR/99-sec-toolbox.conf"
@@ -152,20 +152,20 @@ CONFIG
     echo 'PASS: active SSH socket blocks unsupported port change'
 )
 (
-    # v1 is an interactive script without errexit; its startup reads may return 1.
+    # The base hardening module is interactive without errexit; startup reads may return 1.
     set +e
-    source "$ROOT/v1.sh"
+    source "$ROOT/system-hardening.sh"
     trap - EXIT
     set -e
     apply_ssh_setting() { printf '%s\n' "$@" > "$TMP/ssh-routing"; }
     SSHD_CONFIG="$TMP/sshd_config"
     TITLES[1]='开启公钥认证支持'
     apply_fix 1 >/dev/null
-    assert_eq "$(cat "$TMP/ssh-routing")" 'PubkeyAuthentication yes' 'v1 transactional SSH routing'
+    assert_eq "$(cat "$TMP/ssh-routing")" 'PubkeyAuthentication yes' 'base module transactional SSH routing'
     echo 'PASS: shared SSH policy routing'
 )
 (
-    source "$ROOT/v3.sh"
+    source "$ROOT/ping-control.sh"
     add_item test pros risks true
     assert_eq "${SELECTED[1]}" TRUE 'existing block preserved'
     add_item test pros risks false
@@ -198,7 +198,7 @@ RULES
     echo 'PASS: Ping state, inactive firewall, UFW ordering/idempotence/rollback'
 )
 (
-    source "$ROOT/v4.sh"
+    source "$ROOT/network-acceleration.sh"
     SEC_GITHUB_ACCEL_DIR="$TMP/mirrors"
     SEC_GITHUB_ACCEL_FILE="$SEC_GITHUB_ACCEL_DIR/github-mirrors"
     SEC_GITHUB_MIRRORS_DEFAULT=(https://bad.example https://good.example)
@@ -214,28 +214,30 @@ RULES
     SEC_LOCAL_MODE=0
     SEC_GITHUB_ACCEL_FILE="$TMP/nonexistent-mirror-list"
     cmd_exists() { [ "$1" = wget ]; }
-    printf 'old script\n' > v2.sh
+    printf 'old script\n' > ssh-policy.sh
     wget() { printf '<html>failed</html>\n' > "$5"; return 1; }
-    if download_script v2.sh >/dev/null; then fail 'failed download accepted'; fi
-    assert_eq "$(cat v2.sh)" 'old script' 'failed download preserves local copy'
+    if download_script ssh-policy.sh >/dev/null; then fail 'failed download accepted'; fi
+    assert_eq "$(cat ssh-policy.sh)" 'old script' 'failed download preserves local copy'
     wget() { printf '<html>error page</html>\n' > "$5"; }
-    if download_script v2.sh >/dev/null; then fail 'HTML accepted'; fi
-    assert_eq "$(cat v2.sh)" 'old script' 'HTML preserves local copy'
+    if download_script ssh-policy.sh >/dev/null; then fail 'HTML accepted'; fi
+    assert_eq "$(cat ssh-policy.sh)" 'old script' 'HTML preserves local copy'
     wget() { printf '#!/bin/bash\n# <SEC_SCRIPT_MARKER_v2.3>\necho ok\n' > "$5"; }
-    download_script v2.sh >/dev/null
-    grep -qx 'echo ok' v2.sh || fail 'valid script not installed'
+    download_script ssh-policy.sh >/dev/null
+    grep -qx 'echo ok' ssh-policy.sh || fail 'valid script not installed'
     SEC_GITHUB_ACCEL_FILE="$TMP/preferred-mirrors"
     printf 'https://preferred.example/https://raw.githubusercontent.com\n' > "$SEC_GITHUB_ACCEL_FILE"
     wget() {
         printf '%s\n' "$6" > "$TMP/requested-url"
         printf '#!/bin/bash\n# <SEC_SCRIPT_MARKER_v2.3>\necho ok\n' > "$5"
     }
-    download_script v2.sh >/dev/null
+    download_script ssh-policy.sh >/dev/null
     case "$(cat "$TMP/requested-url")" in https://preferred.example/*) ;; *) fail 'saved mirror ignored';; esac
     echo 'PASS: atomic downloads reject failures/HTML and honor selected mirror'
 )
-[ ! -e "$ROOT/v0.sh" ] || fail 'removed module still exists'
-if grep -nE 'v0\.sh|全维审计' "$ROOT/install.sh" "$ROOT/README.md"; then fail 'stale removed-module reference'; fi
+for legacy in v0.sh v1.sh v2.sh v3.sh v4.sh v5.sh; do
+    [ ! -e "$ROOT/$legacy" ] || fail "legacy module name still exists: $legacy"
+done
+if grep -nE 'v[0-9]+\.sh|全维审计' "$ROOT/install.sh" "$ROOT/README.md"; then fail 'stale module filename reference'; fi
 for script in "$ROOT"/*.sh "$ROOT"/tests/*.sh; do bash -n "$script"; done
-echo 'PASS: removed module references and all Bash syntax checks'
+echo 'PASS: descriptive module filenames and all Bash syntax checks'
 echo 'All regression tests passed.'
