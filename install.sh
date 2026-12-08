@@ -85,7 +85,7 @@ show_dashboard() {
 download_script() {
     local name="$1"
     case "$name" in
-        system-hardening.sh|ssh-policy.sh|ping-control.sh|network-acceleration.sh|docker-swap.sh|lib/docker.sh|lib/swap.sh|lib/platform.sh|lib/apt.sh|lib/bbr.sh|lib/apt-rewrite.awk|platforms/debian.sh|platforms/ubuntu.sh|platforms/rhel.sh) ;;
+        system-hardening.sh|ssh-policy.sh|ping-control.sh|network-acceleration.sh|docker-swap.sh|dns-manager.sh|lib/docker.sh|lib/swap.sh|lib/certificate.sh|lib/platform.sh|lib/apt.sh|lib/bbr.sh|lib/apt-rewrite.awk|platforms/debian.sh|platforms/ubuntu.sh|platforms/rhel.sh) ;;
         *) ui_fail "无效组件路径: $name"; return 1 ;;
     esac
     local url="${GITHUB_BASE}/${name}" mirror
@@ -146,7 +146,7 @@ ensure_platform() {
 download_module() {
     local name="$1" part
     if [ "$name" = docker-swap.sh ]; then
-        for part in lib/platform.sh lib/docker.sh lib/swap.sh; do
+        for part in lib/platform.sh lib/docker.sh lib/swap.sh lib/certificate.sh; do
             download_script "$part" || return 1
         done
     fi
@@ -190,7 +190,7 @@ check_update() {
 
 # --- 本地自检：语法与基础完整性 ---
 self_check() {
-    local scripts="install.sh system-hardening.sh ssh-policy.sh ping-control.sh network-acceleration.sh docker-swap.sh lib/docker.sh lib/swap.sh lib/platform.sh lib/apt.sh lib/bbr.sh platforms/${SEC_PLATFORM:-unknown}.sh"
+    local scripts="install.sh system-hardening.sh ssh-policy.sh ping-control.sh network-acceleration.sh docker-swap.sh dns-manager.sh lib/docker.sh lib/swap.sh lib/certificate.sh lib/platform.sh lib/apt.sh lib/bbr.sh platforms/${SEC_PLATFORM:-unknown}.sh"
     local failed=0 err
     err=$(mktemp) || return 1
 
@@ -236,6 +236,7 @@ menu_download() {
         ui_line
         echo " [4] 拉取 network-acceleration.sh (WARP + GitHub加速源自动配置 - 按需)"
         echo " [5] 下载 docker-swap.sh (Docker / Swap 管理 - 按需)"
+        echo " [6] 下载 dns-manager.sh (多源判定并配置 DNS - 按需)"
         echo " [a] 一键更新所有脚本 (All)"
         echo " [q] 返回主菜单"
         ui_line
@@ -248,8 +249,9 @@ menu_download() {
             3) download_module "ping-control.sh"; sleep 1 ;;
             4) download_script "network-acceleration.sh"; sleep 1 ;;
             5) download_module "docker-swap.sh"; sleep 1 ;;
+            6) download_script "dns-manager.sh"; sleep 1 ;;
             a|A) local failed=0
-                for s in system-hardening.sh ssh-policy.sh ping-control.sh network-acceleration.sh docker-swap.sh; do download_module "$s" || failed=1; done
+                for s in system-hardening.sh ssh-policy.sh ping-control.sh network-acceleration.sh docker-swap.sh dns-manager.sh; do download_module "$s" || failed=1; done
                 if [ "$failed" -eq 0 ]; then ui_ok "同步完成。"; else ui_fail "部分脚本下载失败，已保留原文件。"; fi
                 sleep 1; return ;;
             q|Q) return ;;
@@ -306,6 +308,8 @@ main_menu() {
         ui_line
         printf " [5] %-30s [状态: %s]\n" "Docker / Swap (docker-swap.sh)" "$(st docker-swap.sh)"
         echo -e "     ${GREY}└─ Docker 安装源自动兜底 / 可信镜像配置 / Swap 容量建议${RESET}"
+        printf " [6] %-30s [状态: %s]\n" "智能 DNS (dns-manager.sh)" "$(st dns-manager.sh)"
+        echo -e "     ${GREY}└─ 多地理源投票判定，检查托管方式后配置适用 DNS${RESET}"
         echo " [7] 本地自检 (检查脚本语法)"
         echo " [8] 智能清理 (清理所有工具脚本)"
         echo " [9] 下载中心 (单独下载或批量更新)"
@@ -315,7 +319,7 @@ main_menu() {
         read -r CHOICE
 
         case "$CHOICE" in
-            [1-5])
+            [1-6])
                 local S
                 case "$CHOICE" in
                     1) S=system-hardening.sh ;;
@@ -323,6 +327,7 @@ main_menu() {
                     3) S=ping-control.sh ;;
                     4) S=network-acceleration.sh ;;
                     5) S=docker-swap.sh ;;
+                    6) S=dns-manager.sh ;;
                 esac
                 if [ -f "$S" ]; then bash ./"$S"
                 else ui_fail "$S 缺失，请先选 9 进入下载中心。"; sleep 2; fi ;;

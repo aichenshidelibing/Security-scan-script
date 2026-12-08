@@ -13,7 +13,8 @@
 | `ssh-policy.sh` | SSH 策略中心 | 生成/部署 ED25519 密钥、修改 SSH 端口、密码登录策略、Root 登录策略、备份回滚 | 高，强确认 |
 | `ping-control.sh` | 禁 Ping 管理 | 通过 sysctl / 防火墙管理 ICMP Echo | 中 |
 | `network-acceleration.sh` | 网络加速 | 安装 WARP、配置 GitHub 加速源 | 中，逐项确认 |
-| `docker-swap.sh` | Docker / Swap | Docker 安装源兜底、可信镜像配置、Swap 规划与创建 | 高，逐项确认 |
+| `docker-swap.sh` | Docker / Swap / 证书 | Docker 安装源兜底、可信镜像配置、Swap 管理、ACME 证书申请与续期 | 高，逐项确认 |
+| `dns-manager.sh` | 智能 DNS | 多个国家代码服务投票判定地区，安全配置适用 DNS | 中，逐项确认 |
 
 ## 快速开始
 
@@ -51,6 +52,7 @@ chmod +x install.sh
 - `[3]` 网络隐身：管理禁 Ping 策略。
 - `[4]` 网络加速：安装 WARP、配置 GitHub 加速源。
 - `[5]` Docker / Swap：按需安装 Docker、配置可信镜像和创建交换文件。
+- `[6]` 智能 DNS：综合三个地区查询服务结果，检测 DNS 管理方式后配置。
 - `[7]` 本地自检：检查脚本 Bash 语法。
 - `[8]` 智能清理：清理本工具箱子脚本。
 - `[9]` 下载中心：下载或更新子脚本。
@@ -60,12 +62,14 @@ chmod +x install.sh
 修改脚本后建议先运行：
 
 ```bash
-for script in install.sh system-hardening.sh ssh-policy.sh ping-control.sh network-acceleration.sh docker-swap.sh lib/*.sh platforms/*.sh tests/*.sh; do
+for script in install.sh system-hardening.sh ssh-policy.sh ping-control.sh network-acceleration.sh docker-swap.sh dns-manager.sh lib/*.sh platforms/*.sh tests/*.sh; do
     bash -n "$script" || exit 1
 done
 awk -f lib/apt-rewrite.awk /dev/null
 bash tests/platform-apt-bbr.sh
 bash tests/docker-swap.sh
+bash tests/dns-manager.sh
+bash tests/certificate.sh
 bash tests/regression.sh
 ```
 
@@ -146,6 +150,12 @@ APT 换源默认不选中；签名检查始终保留，不使用 `trusted=yes` �
 不下载不匹配的 `.ko`，不自动更换第三方内核。模块发现可能加载额外模块，失败回滚不卸载模块。
 `fq` 默认值不表示既有网卡队列立即改变，且开启 BBR 不保证所有链路提速。
 
+### 智能 DNS
+
+主菜单 `[6]` 使用 `ipapi.co`、`country.is`、`ipwho.is` 三个服务判定服务器出口地区，至少两个结果一致才选择国内或海外 DNS；服务失败或结果冲突时保持当前设置。地区判定会把服务器出口 IP 发给这三个服务。
+
+国内使用阿里、腾讯等公共 DNS，海外使用 Cloudflare、Google 和 Quad9。配置前检查 `systemd-resolved`、`NetworkManager`、`cloud-init`、`/etc/resolv.conf` 所有权和现有 DNS 设置；只在可确认的管理路径下应用，并验证解析，失败时尝试恢复备份。不会直接覆盖 `/etc/resolv.conf`。如果系统 DNS 由其他网络服务管理、存在冲突或当前环境不满足检查条件，脚本会拒绝修改并说明原因。国内外 DNS 的可达性仍取决于服务器网络策略。
+
 ### 按系统下载
 
 ```text
@@ -162,6 +172,8 @@ ssh-policy.sh            SSH 策略中心
 ping-control.sh          Ping 管理
 network-acceleration.sh  WARP 与 GitHub 加速源
 docker-swap.sh           Docker 与 Swap 管理
+dns-manager.sh           多源地区判定与 DNS 配置
+lib/certificate.sh       ACME 证书申请与续期管理
 ```
 
 安装器先读取 `/etc/os-release`，只下载当前系统的一个适配文件及公共依赖。
@@ -181,7 +193,7 @@ docker-swap.sh           Docker 与 Swap 管理
 ## Docker / Swap 管理
 
 主菜单 `[9] → [5]` 下载模块和依赖，再从主菜单 `[5]` 打开。
-完整仓库也可运行 `sudo bash docker-swap.sh`，需保留 `lib/platform.sh`、`lib/docker.sh`、`lib/swap.sh`。
+完整仓库也可运行 `sudo bash docker-swap.sh`，需保留 `lib/platform.sh`、`lib/docker.sh`、`lib/swap.sh`、`lib/certificate.sh`。
 
 ### Docker 安装
 
@@ -228,6 +240,14 @@ API 可达不代表所有镜像层均可下载，也不保证镜像代理行为�
 - 不覆盖、调整或关闭已有交换文件；磁盘分配/激活失败清理本次文件。
   后续失败需回滚时先关闭新 Swap，若因内存不足关闭失败则保留活动文件并报告，不删除正在使用的文件。
 - `--local` 不联网安装 Docker 或探测镜像；Swap 本地功能仍需手动确认。
+
+### 获取证书并自动续期
+
+Docker / Swap 菜单 `[5]` 可为一个域名申请证书，并选择是否启用自动续期。证书颁发机构可选 Let's Encrypt 或 LiteSSL；LiteSSL 账户需提供 CA 签发的 EAB KID 和 HMAC。脚本使用 acme.sh，通过 HTTP-01 standalone 模式验证域名。
+
+此模式要求域名的全部 A/AAAA 记录指向本机或本机出口公网地址，申请时 TCP 80 空闲，且云防火墙、主机防火墙与 NAT 对外放行 TCP 80。不会停止现有 Web 服务、自动配置 DNS、申请通配符证书或自动重载业务服务。启用续期后，systemd 定时器每天运行两次；续期成功后证书文件会更新，但应用需由管理员自行配置重载。证书文件写入 `/etc/ssl/sec-toolbox/certs/<域名>/`，私钥权限为 600。
+
+如果站点使用 CDN 代理、共享主机或 Web 服务必须长期监听 80 端口，应改用适合该环境的 DNS-01 / Webroot 流程；本菜单不会替用户停服或改动现有站点。续期安装失败时，证书仍会保留并提示处理。
 
 参考：[Docker Debian 安装](https://docs.docker.com/engine/install/debian/)、
 [Docker Ubuntu 安装](https://docs.docker.com/engine/install/ubuntu/)、

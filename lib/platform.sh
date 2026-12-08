@@ -29,7 +29,7 @@ load_platform_adapter() {
     local base="$1"
     detect_platform || return 1
     [ -f "$base/platforms/$SEC_PLATFORM.sh" ] || {
-        echo "缺少 $SEC_PLATFORM 适配文件，请从 install.sh 下载/更新 v1。" >&2; return 1;
+        echo "缺少 $SEC_PLATFORM 适配文件，请从 install.sh 更新基础加固模块。" >&2; return 1;
     }
     # shellcheck source=/dev/null
     source "$base/platforms/$SEC_PLATFORM.sh"

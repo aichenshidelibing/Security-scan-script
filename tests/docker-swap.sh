@@ -212,8 +212,8 @@ echo 'PASS: Docker official-first fallback, retained valid repo, complete failur
     source "$ROOT/install.sh"
     download_script() { printf '%s\n' "$1" >> "$TMP/docker-swap-downloads"; }
     download_module docker-swap.sh
-    for part in lib/platform.sh lib/docker.sh lib/swap.sh docker-swap.sh; do grep -qx "$part" "$TMP/docker-swap-downloads"; done
-    eq "$(wc -l < "$TMP/docker-swap-downloads" | tr -d ' ')" 4 'Docker / Swap dependencies'
+    for part in lib/platform.sh lib/docker.sh lib/swap.sh lib/certificate.sh docker-swap.sh; do grep -qx "$part" "$TMP/docker-swap-downloads"; done
+    eq "$(wc -l < "$TMP/docker-swap-downloads" | tr -d ' ')" 5 'Docker / Swap dependencies'
 )
 echo 'PASS: Docker / Swap installer downloads all required dependencies'
 for file in "$ROOT/docker-swap.sh" "$ROOT/lib/docker.sh" "$ROOT/lib/swap.sh" "$ROOT/install.sh"; do bash -n "$file"; done
