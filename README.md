@@ -8,7 +8,7 @@
 
 | 脚本 | 模块 | 作用 | 默认风险 |
 |------|------|------|----------|
-| `install.sh` | 主控台 | 下载/更新、运行子脚本、本地自检、清理工具脚本 | 低 |
+| `install.sh` | 主控台 | 系统资源仪表盘、下载/更新、运行子脚本、本地自检、清理工具脚本 | 低 |
 | `system-hardening.sh` | 基础安全加固 | APT 源自动优化、基础工具兼容安装、BBR、SSH 低风险项、权限、内核、日志、Fail2ban | 中，交互确认 |
 | `ssh-policy.sh` | SSH 策略中心 | 生成/部署 ED25519 密钥、修改 SSH 端口、密码登录策略、Root 登录策略、备份回滚 | 高，强确认 |
 | `ping-control.sh` | 禁 Ping 管理 | 通过 sysctl / 防火墙管理 ICMP Echo | 中 |
@@ -48,6 +48,12 @@ chmod +x install.sh
 
 `install.sh` 提供统一入口：
 
+首页直接显示 CPU 型号/逻辑核数/短采样使用率、1/5/15 分钟负载、内存和 Swap 使用量、
+根文件系统容量、可用温度传感器和运行时间。CPU、内存、磁盘与 Swap 配有进度条和用量颜色，
+宽屏双栏、窄屏单栏，按 `r` 刷新或返回菜单时重新采集。温度优先使用 CPU 传感器，
+其他传感器显示来源；没有数据时显示“不可用”。资源摘要读取本机数据，无需额外下载模块或安装软件。
+非终端输出、`TERM=dumb` 或设置 `NO_COLOR=1` 时自动关闭颜色。
+
 - `[1]` 基础管家：APT 源优化、基础软件、低风险系统加固。
 - `[2]` SSH 策略中心：密钥部署、改端口、密码登录、Root 登录和回滚。
 - `[3]` 网络隐身：管理禁 Ping 策略。
@@ -58,6 +64,10 @@ chmod +x install.sh
 - `[8]` 智能清理：清理本工具箱子脚本。
 - `[9]` 下载中心：下载或更新子脚本。
 - `[10]` 本地服务器：网络、系统资源、磁盘健康、主机与时间、服务和日志管理。
+
+### 4.6.1 更新
+
+为 `install.sh` 首页增加系统资源仪表盘。请重新下载主控台以获得新首页，更新子脚本不会替换 `install.sh`。
 
 ### 4.6.0 更新
 
@@ -90,6 +100,7 @@ bash tests/local-server-host-time.sh
 bash tests/local-server-services.sh
 bash tests/local-server-health.sh
 bash tests/installer-local-server.sh
+bash tests/installer-dashboard.sh
 bash tests/regression.sh
 ```
 
