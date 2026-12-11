@@ -15,7 +15,7 @@
 | `network-acceleration.sh` | 网络加速 | 安装 WARP、配置 GitHub 加速源 | 中，逐项确认 |
 | `miscellaneous.sh` | 杂项（Docker / Swap / 证书） | Docker 安装源兜底、可信镜像配置、Swap 管理、ACME 证书申请与续期 | 高，逐项确认 |
 | `dns-manager.sh` | 智能 DNS | 多个国家代码服务投票判定地区，安全配置适用 DNS | 中，逐项确认 |
-| `local-server.sh` | 本地服务器 | 统一查看与配置 IP / DNS、诊断网络，网络变更使用独立计时回滚 | 高，交互确认 |
+| `local-server.sh` | 本地服务器 | IP / DNS、硬件与磁盘检查、主机名和时间设置、服务与日志、端口诊断与网络计时回滚 | 高，交互确认 |
 
 ## 快速开始
 
@@ -57,7 +57,12 @@ chmod +x install.sh
 - `[7]` 本地自检：检查脚本 Bash 语法。
 - `[8]` 智能清理：清理本工具箱子脚本。
 - `[9]` 下载中心：下载或更新子脚本。
-- `[10]` 本地服务器：IP / DNS 设置、网络诊断与计时回滚。
+- `[10]` 本地服务器：网络、系统资源、磁盘健康、主机与时间、服务和日志管理。
+
+### 4.6.0 更新
+
+扩充 `local-server.sh`，新增系统资源和温度、磁盘与 SMART、主机名/时区/自动校时、服务与日志管理、单主机 TCP 端口测试。
+已有 4.5.0 主控台可直接从下载中心 `[7]` 更新该单文件，仍从主菜单 `[10]` 打开。
 
 ### 4.5.0 更新
 
@@ -80,6 +85,10 @@ bash tests/dns-manager.sh
 bash tests/certificate.sh
 bash tests/fail2ban.sh
 bash tests/local-server.sh
+bash tests/local-server-extras.sh
+bash tests/local-server-host-time.sh
+bash tests/local-server-services.sh
+bash tests/local-server-health.sh
 bash tests/installer-local-server.sh
 bash tests/regression.sh
 ```
@@ -179,10 +188,10 @@ APT 换源默认不选中；签名检查始终保留，不使用 `trusted=yes` �
 
 国内使用阿里、腾讯等公共 DNS，海外使用 Cloudflare、Google 和 Quad9。配置前检查 `systemd-resolved`、`NetworkManager`、`cloud-init`、`/etc/resolv.conf` 所有权和现有 DNS 设置；只在可确认的管理路径下应用，并验证解析，失败时尝试恢复备份。不会直接覆盖 `/etc/resolv.conf`。如果系统 DNS 由其他网络服务管理、存在冲突或当前环境不满足检查条件，脚本会拒绝修改并说明原因。国内外 DNS 的可达性仍取决于服务器网络策略。
 
-### 本地服务器 IP / DNS 与诊断
+### 本地服务器管理
 
 主菜单 `[9] → [7]` 下载 `local-server.sh`，再从主菜单 `[10]` 打开。它是独立单文件，
-也可直接执行 `bash local-server.sh` 查看状态、运行诊断；修改网络和保存报告时使用 `sudo bash local-server.sh`。
+也可直接执行 `bash local-server.sh` 查看状态、运行诊断；修改系统设置和保存报告时使用 `sudo bash local-server.sh`。
 不需要本仓库的 `lib/` 文件，也不自动安装或接管网络管理器。
 
 可配置静态 IPv4/CIDR、同子网网关或无默认网关，切换 DHCP，单独修改 DNS。DNS 可填写内网 IPv4
@@ -211,8 +220,30 @@ Netplan / ifupdown 的历史恢复会重新经过预览与计时事务。Network
 需查看备份后重新配置。回滚执行失败时保留日志并提示通过本地控制台恢复。
 
 诊断查看地址、IPv4/IPv6 路由、解析器、邻居与监听端口，可按需测试网关 ICMP 和自选内网域名解析；
-网关不响应 ICMP 不直接判为网络中断。菜单 `[6]` 将状态报告保存到上述目录下的 `reports/`，权限为 root 私有 `0600`，
-报告包含内网地址。当前验证使用临时配置和模拟服务命令，不代表所有管理器和发行版已通过真机联网验证。
+网关不响应 ICMP 不直接判为网络中断。菜单 `[6]` 将系统资源、主机与时间、网络和失败服务状态保存到上述目录下的 `reports/`，
+权限为 root 私有 `0600`，报告包含内网地址和设备信息。
+
+本模块还有以下入口，保持同一个独立脚本：
+
+| 模块内编号 | 功能 | 行为 |
+|------------|------|------|
+| `[8]` | 系统资源 | 查看 CPU、负载、运行时间、内存/Swap、本地文件系统容量与 inode、可用温度传感器 |
+| `[9]` | 磁盘与挂载 | 查看分区、文件系统与挂载；安装了 `smartctl` 时可编号选择磁盘读取 SMART 健康与属性，区分当前与历史告警 |
+| `[10]` | 主机名与时间 | 修改主机名并维护本机 `hosts` 记录；设置系统支持的时区；启用已有的 NTP 服务并区分“已启用”和“已同步” |
+| `[11]` | 服务管理 | 从已安装普通服务中编号选择，查看状态/最近日志，确认后重启或配置开机自启；连接、网络、共享存储等关键服务只读 |
+| `[12]` | 系统日志 | 查看本次启动警告、上次启动日志与日志磁盘占用 |
+| `[13]` | TCP 连通性 | 指定一个主机和端口，区分解析/连接失败与连接成功，支持内网域名、IPv4 和 IPv6 |
+
+主机名修改前备份 `hostname` / `hosts`，原文件权限和无关别名保留，失败时尝试恢复文件及运行主机名；
+新名称不会自动发布到局域网 DNS 或更新证书。备份位于 `config-backups/`；菜单 `[7]` 仍用于网络事务，
+主机名历史备份供管理员查看和手工恢复。时区验证失败时恢复原时区。系统写操作共用互斥锁，未完成的网络事务会阻止这些修改。
+服务开机自启不立即启动服务；重启后核对运行状态，失败显示最近日志。
+SMART 读取不启动自检，可能唤醒休眠磁盘；USB/RAID/虚拟机可能不提供设备直通，需要管理员按控制器配置。
+TCP 成功只说明端口可连接，未验证 TLS、认证或应用协议。
+
+新增功能不自动安装软件：资源查看使用常见的 `free`、`df`、`lsblk`、`findmnt` 等，缺失时显示跳过；
+主机与时间设置需要对应的 `hostnamectl` / `timedatectl`，SMART 可选依赖为 `smartmontools`。
+当前验证使用临时配置、模拟服务命令和本机回环 TCP 连接，不代表全部发行版和硬件已通过真机验证。
 
 ### 按系统下载
 
@@ -232,7 +263,7 @@ ping-control.sh          Ping 管理
 network-acceleration.sh  WARP 与 GitHub 加速源
 miscellaneous.sh         杂项：Docker、Swap 与证书管理
 dns-manager.sh           多源地区判定与 DNS 配置
-local-server.sh          独立单文件：本地服务器 IP / DNS 与网络诊断
+local-server.sh          独立单文件：网络、硬件、磁盘、主机时间、服务与日志
 lib/certificate.sh       ACME 证书申请与续期管理
 ```
 

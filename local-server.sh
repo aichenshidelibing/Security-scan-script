@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # <SEC_SCRIPT_MARKER_v2.3>
-# Local server networking. Sourcing this file performs no system changes.
+# Local server administration. Sourcing this file performs no system changes.
 LS_ETC_ROOT=${LS_ETC_ROOT:-/etc}
 LS_SYS_ROOT=${LS_SYS_ROOT:-/sys}
+LS_PROC_ROOT=${LS_PROC_ROOT:-/proc}
 LS_STATE_ROOT=${LS_STATE_ROOT:-/var/lib/linux-server-toolbox/local-server}
 LS_SCRIPT_PATH=$(readlink -f -- "${BASH_SOURCE[0]}")
 
@@ -10,15 +11,16 @@ ls_info() { printf '[INFO] %s\n' "$*" >&2; }
 ls_error() { printf '[FAIL] %s\n' "$*" >&2; }
 ls_exec() {
     local PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    local SYSTEMD_PAGER=cat SYSTEMD_COLORS=0
     local seconds=45 remaining
-    export PATH
+    export PATH SYSTEMD_PAGER SYSTEMD_COLORS
     if [ "${LS_COMMAND_DEADLINE:-0}" -gt 0 ]; then
         remaining=$((LS_COMMAND_DEADLINE-SECONDS))
         [ "$remaining" -gt 0 ] || return 124
         [ "$remaining" -ge 45 ] || seconds=$remaining
     fi
     # Network helpers must not keep transaction locks alive after this worker exits.
-    timeout --kill-after=5s "${seconds}s" "$@" 8>&- 9>&-
+    timeout --kill-after=5s "${seconds}s" "$@" 7>&- 8>&- 9>&-
 }
 
 # Pure parsers/planners use JSON, never source configuration or backup data.
@@ -424,6 +426,80 @@ ls_path_secure() {
     done
     if [ "$kind" = file ]; then [ -f "$1" ]; else [ ! -e "$1" ] || [ -d "$1" ]; fi
 }
+ls_confirm() {
+    local token=$1 prompt=$2 answer
+    read -rp "$prompt（输入 $token 确认，其他输入取消）: " answer || return 1
+    [ "$answer" = "$token" ]
+}
+ls_admin_ready() {
+    [ "$(id -u)" = 0 ] || { ls_error '修改系统设置需要root。'; return 1; }
+    [ "$LS_ETC_ROOT" = /etc ] && [ "$LS_SYS_ROOT" = /sys ] || { ls_error '写入模式只允许当前主机的/etc和/sys。'; return 1; }
+    local dependency
+    for dependency in timeout flock systemctl /usr/bin/python3; do
+        command -v "$dependency" >/dev/null 2>&1 || { ls_error "缺少命令: $dependency"; return 1; }
+    done
+    ls_exec systemctl show --property=Version --value >/dev/null || { ls_error '需要运行中的systemd。'; return 1; }
+    if command -v systemd-detect-virt >/dev/null 2>&1 && ls_exec systemd-detect-virt --container --quiet; then
+        ls_error '容器内不更改主机设置。'; return 1
+    fi
+    ls_path_secure "$LS_STATE_ROOT" directory || { ls_error '状态目录权限不安全。'; return 1; }
+    (umask 077; mkdir -p -- "$LS_STATE_ROOT") || return 1
+}
+# Call only from a subshell: release both locks on every return path.
+ls_admin_lock() {
+    local state status
+    [ ! -L "$LS_STATE_ROOT/.admin-lock" ] && [ ! -L "$LS_STATE_ROOT/.lock" ] || return 1
+    exec 7>"$LS_STATE_ROOT/.admin-lock" || return 1
+    flock -n 7 || { ls_error '已有系统设置操作正在执行。'; return 1; }
+    exec 8>"$LS_STATE_ROOT/.lock" || return 1
+    flock -n 8 || { ls_error '网络设置正在执行，请稍后重试。'; return 1; }
+    for state in "$LS_STATE_ROOT"/ls-net-*/state.json; do
+        [ -f "$state" ] || continue
+        ls_path_secure "$state" || return 1
+        status=$(ls_python get "$state" status) || return 1
+        case "$status" in
+            pending|rollback-failed) ls_error '请先在网络备份菜单确认或恢复未完成的网络变更。'; return 1;;
+        esac
+    done
+}
+ls_admin_backup() (
+    local label=$1 path dir parent
+    shift
+    [[ "$label" =~ ^[a-z][a-z0-9-]{0,31}$ ]] || return 1
+    [ "$#" -gt 0 ] || return 1
+    parent="$LS_STATE_ROOT/config-backups"
+    ls_path_secure "$parent" directory || return 1
+    umask 077
+    mkdir -p -- "$parent" || return 1
+    for path in "$@"; do
+        [[ "$path" == "$LS_ETC_ROOT"/* ]] || return 1
+        if [ -e "$path" ] || [ -L "$path" ]; then ls_path_secure "$path" || return 1
+        else ls_path_secure "$(dirname -- "$path")" directory || return 1; fi
+    done
+    dir=$(mktemp -d "$parent/$label-XXXXXXXX") || return 1
+    if ! /usr/bin/python3 - "$dir" "$@" <<'PY'
+import sys, os, json, pathlib, stat
+dest, *paths = sys.argv[1:]
+entries=[]
+for i,path in enumerate(paths):
+    entry={'path':path,'exists':os.path.exists(path)}
+    if entry['exists']:
+        st=os.stat(path,follow_symlinks=False)
+        if not stat.S_ISREG(st.st_mode) or st.st_size>1024*1024:
+            raise ValueError('备份源必须是小于1MiB的普通配置文件')
+        name='file-'+str(i)
+        pathlib.Path(dest+'/'+name).write_bytes(pathlib.Path(path).read_bytes())
+        os.chmod(dest+'/'+name,0o600)
+        entry.update(file=name,mode=stat.S_IMODE(st.st_mode),uid=st.st_uid,gid=st.st_gid)
+    entries.append(entry)
+with open(dest+'/metadata.json','w') as out:
+    json.dump(entries,out,ensure_ascii=False,indent=2)
+    out.write('\n')
+os.chmod(dest+'/metadata.json',0o600)
+PY
+    then rm -rf -- "$dir"; return 1; fi
+    printf '%s\n' "$dir"
+)
 ls_require_write() {
     [ "$(id -u)" = 0 ] || { ls_error '修改网络需要root。'; return 1; }
     [ "$LS_ETC_ROOT" = /etc ] && [ "$LS_SYS_ROOT" = /sys ] || { ls_error '写入模式只允许当前主机的/etc和/sys。'; return 1; }
@@ -665,7 +741,9 @@ ls_report() {
     (umask 077; mkdir -p -- "$LS_STATE_ROOT/reports") || return 1
     ls_path_secure "$LS_STATE_ROOT/reports" directory || return 1
     file=$(mktemp "$LS_STATE_ROOT/reports/network-XXXXXXXX.txt") || return 1
-    { date -Is; ls_status; printf '\n邻居状态:\n'; ls_exec ip neigh; printf '\n监听端口:\n'; ls_exec ss -lntu; } >"$file" 2>&1
+    { date -Is; ls_health; ls_identity_time_status; ls_status;
+      printf '\n失败服务:\n'; ls_failed_services;
+      printf '\n邻居状态:\n'; ls_exec ip neigh; printf '\n监听端口:\n'; ls_exec ss -lntu; } >"$file" 2>&1
     chmod 600 -- "$file"; ls_info "报告已保存（含内网地址）: $file"
 }
 ls_select_interface() {
@@ -732,6 +810,584 @@ ls_backups() {
     fi
     rm -f -- "$plan"
 }
+# Local server service and journal tools; commands use the shared timeout wrapper.
+ls_service_unit_valid() {
+    local unit=${1:-}
+    [[ "$unit" =~ ^[A-Za-z0-9][A-Za-z0-9_.:-]*\.service$ ]] && (( ${#unit} <= 255 ))
+}
+ls_service_units() {
+    local listing unit state rest
+    listing=$(ls_exec systemctl list-unit-files --type=service --no-legend --no-pager) || {
+        ls_error '无法读取已安装服务列表。'; return 1
+    }
+    while read -r unit state rest; do
+        ls_service_unit_valid "$unit" || continue
+        printf '%s\n' "$unit"
+    done <<< "$listing"
+    return 0
+}
+ls_service_installed() {
+    local unit=$1 listing entry
+    ls_service_unit_valid "$unit" || return 1
+    listing=$(ls_service_units) || return 1
+    while IFS= read -r entry; do [ "$entry" != "$unit" ] || return 0; done <<< "$listing"
+    ls_error '服务不在当前已安装的普通服务列表中。'
+    return 1
+}
+ls_service_select() {
+    local listing unit choice i=0
+    local -a units=()
+    listing=$(ls_service_units) || return 1
+    while IFS= read -r unit; do
+        [ -n "$unit" ] || continue
+        units+=("$unit"); i=$((i+1))
+        printf '[%s] %s\n' "$i" "$unit" >&2
+    done <<< "$listing"
+    [ "$i" -gt 0 ] || { ls_info '没有可选择的普通 .service 单元。'; return 1; }
+    read -rp '选择服务编号（留空返回）: ' choice || return 1
+    [ -n "$choice" ] || return 1
+    [[ "$choice" =~ ^[1-9][0-9]{0,3}$ ]] && ((choice<=i)) || { ls_error '服务编号无效。'; return 1; }
+    printf '%s\n' "${units[choice-1]}"
+}
+ls_service_critical() {
+    # These services can interrupt administration, shared storage or networking.
+    case "${1,,}" in
+        ssh*.service|dropbear*.service|mosh*.service|network*.service|systemd*.service|dbus*.service|polkit*.service|\
+        firewall*.service|firewalld*.service|ufw*.service|nftables*.service|iptables*.service|ip6tables*.service|netfilter*.service|\
+        docker*.service|containerd*.service|podman*.service|kube*.service|libvirt*.service|pve*.service|\
+        remote-fs*.service|nfs*.service|rpc*.service|iscsi*.service|open-iscsi*.service|multipath*.service|autofs*.service|smb*.service|samba*.service|winbind*.service|\
+        wpa_supplicant*.service|iwd*.service|connman*.service|dhcpcd*.service|dhclient*.service|wicked*.service|\
+        openvpn*.service|wg-quick*.service|tailscale*.service|zerotier*.service|warp-svc.service|\
+        display-manager.service|gdm*.service|lightdm*.service|sddm*.service|user*.service|\
+        getty*.service|console*.service|serial-getty*.service|emergency.service|rescue.service|reboot.service|poweroff.service|halt.service|shutdown.service|kexec.service) return 0;;
+    esac
+    return 1
+}
+ls_service_write_target() {
+    local unit=$1 canonical load
+    ls_service_installed "$unit" || return 1
+    canonical=$(ls_exec systemctl show --property=Id --value -- "$unit") || return 1
+    ls_service_unit_valid "$canonical" || { ls_error '服务标识不是普通 .service 单元。'; return 1; }
+    if ls_service_critical "$unit" || ls_service_critical "$canonical"; then
+        ls_error '连接、存储或系统关键服务仅允许查看，请使用对应的专用管理入口。'; return 1
+    fi
+    load=$(ls_exec systemctl show --property=LoadState --value -- "$canonical") || return 1
+    [ "$load" = loaded ] || { ls_error '服务未正常加载或已被屏蔽，停止操作。'; return 1; }
+    printf '%s\n' "$canonical"
+}
+ls_service_status() {
+    ls_service_installed "$1" || return 1
+    ls_exec systemctl status --no-pager --full -- "$1"
+}
+ls_service_logs() {
+    ls_service_installed "$1" || return 1
+    ls_exec journalctl --unit="$1" --lines=100 --no-pager --output=short-iso
+}
+ls_service_restart() (
+    local unit=$1 canonical current
+    ls_admin_ready || return 1
+    ls_admin_lock || return 1
+    canonical=$(ls_service_write_target "$unit") || return 1
+    ls_confirm RESTART "将重启 $canonical，相关应用会短暂中断。" || { ls_info '已取消重启。'; return 0; }
+    current=$(ls_service_write_target "$unit") || return 1
+    [ "$current" = "$canonical" ] || { ls_error '确认期间服务标识改变，停止重启。'; return 1; }
+    if ls_exec systemctl restart -- "$canonical" && ls_exec systemctl is-active --quiet -- "$canonical"; then
+        ls_info "服务正在运行: $canonical"
+    else
+        ls_error "重启失败或服务未保持运行: $canonical；以下为最近日志。"
+        ls_service_logs "$canonical" || true
+        return 1
+    fi
+)
+ls_service_enable() (
+    local unit=$1 canonical current state
+    ls_admin_ready || return 1
+    ls_admin_lock || return 1
+    canonical=$(ls_service_write_target "$unit") || return 1
+    state=$(ls_exec systemctl show --property=UnitFileState --value -- "$canonical") || return 1
+    case "$state" in
+        enabled) ls_info "已经配置开机自启: $canonical"; return 0;;
+        disabled|enabled-runtime|linked|linked-runtime) ;;
+        *) ls_error '此服务没有可直接启用的持久安装状态，请使用其专用管理入口。'; return 1;;
+    esac
+    ls_confirm ENABLE "将为 $canonical 设置开机自启（不立即启动）。" || { ls_info '已取消开机自启设置。'; return 0; }
+    current=$(ls_service_write_target "$unit") || return 1
+    [ "$current" = "$canonical" ] || { ls_error '确认期间服务标识改变，停止设置。'; return 1; }
+    if ls_exec systemctl enable -- "$canonical"; then
+        state=$(ls_exec systemctl is-enabled -- "$canonical") || state=''
+        if [ "$state" = enabled ]; then ls_info "已设置开机自启: $canonical"; return 0; fi
+    fi
+    ls_error "开机自启设置失败，未确认持久启用状态: $canonical"
+    return 1
+)
+ls_service_actions() {
+    local unit=$1 choice
+    ls_service_installed "$unit" || return 1
+    while true; do
+        printf '\n=== 服务: %s ===\n' "$unit"
+        echo ' [1] 查看状态'
+        echo ' [2] 查看最近100行日志'
+        echo ' [3] 重启服务（需确认）'
+        echo ' [4] 设置开机自启（需确认）'
+        echo ' [q] 返回'
+        read -rp '请选择: ' choice || return 0
+        case "$choice" in
+            1) ls_service_status "$unit" || true;;
+            2) ls_service_logs "$unit" || ls_error '无法读取服务日志。';;
+            3) ls_service_restart "$unit" || true;;
+            4) ls_service_enable "$unit" || true;;
+            q|Q) return 0;;
+            *) ls_error '无效选择。';;
+        esac
+    done
+}
+ls_failed_services() {
+    ls_exec systemctl --failed --type=service --no-legend --no-pager || { ls_error '无法读取失败服务。'; return 1; }
+}
+ls_services_menu() {
+    local choice unit
+    while true; do
+        printf '\n=== 本地服务管理 ===\n'
+        echo ' [1] 查看失败服务'
+        echo ' [2] 从已安装服务中选择：状态 / 日志 / 重启 / 开机自启'
+        echo ' [q] 返回'
+        read -rp '请选择: ' choice || return 0
+        case "$choice" in
+            1) ls_failed_services || true;;
+            2) if unit=$(ls_service_select); then ls_service_actions "$unit" || true; fi;;
+            q|Q) return 0;;
+            *) ls_error '无效选择。';;
+        esac
+    done
+}
+ls_logs_menu() {
+    local choice
+    while true; do
+        printf '\n=== 系统日志诊断 ===\n'
+        echo ' [1] 本次启动的警告与错误（最近150行）'
+        echo ' [2] 上次启动日志（最近150行）'
+        echo ' [3] 日志磁盘占用'
+        echo ' [q] 返回'
+        read -rp '请选择: ' choice || return 0
+        case "$choice" in
+            1) ls_exec journalctl --boot=0 --priority=warning --lines=150 --no-pager --output=short-iso || ls_error '无法读取当前启动日志。';;
+            2) ls_exec journalctl --boot=-1 --lines=150 --no-pager --output=short-iso || ls_error '上次启动日志不可用；系统可能未保存持久日志。';;
+            3) ls_exec journalctl --disk-usage --no-pager || ls_error '无法读取日志占用。';;
+            q|Q) return 0;;
+            *) ls_error '无效选择。';;
+        esac
+    done
+}
+
+# Read-only local hardware/resource inspection; all external commands use ls_exec.
+ls_health_available() { command -v "$1" >/dev/null 2>&1; }
+ls_health_command() {
+    local label=$1
+    shift
+    if ! ls_health_available "$1"; then
+        ls_info "缺少 $1，跳过${label}。"; return 1
+    fi
+    if ls_exec "$@"; then return 0; fi
+    ls_info "${label}读取失败，可能受权限、容器或设备支持限制。"
+    return 1
+}
+ls_thermal() {
+    local zone sensor raw digits value sign found=0
+    printf '\n温度传感器（系统 thermal zone，可能不只 CPU）:\n'
+    for zone in "$LS_SYS_ROOT"/class/thermal/thermal_zone*; do
+        [ -r "$zone/temp" ] || continue
+        raw=''; IFS= read -r raw <"$zone/temp" || [ -n "$raw" ] || continue
+        [[ "$raw" =~ ^-?[0-9]{1,6}$ ]] || continue
+        digits=${raw#-}; value=$((10#$digits)); sign=''
+        if [[ "$raw" = -* ]]; then
+            [ "$value" -le 100000 ] || continue
+            sign='-'
+        else [ "$value" -le 250000 ] || continue; fi
+        sensor=''
+        if [ -r "$zone/type" ]; then IFS= read -r sensor <"$zone/type" || true; fi
+        [[ "$sensor" =~ ^[A-Za-z0-9_.:+-]{1,80}$ ]] || sensor=${zone##*/}
+        printf '  %s: %s%d.%d °C\n' "$sensor" "$sign" "$((value/1000))" "$((value%1000/100))"
+        found=1
+    done
+    [ "$found" = 1 ] || ls_info '未发现可读温度传感器；虚拟机或部分硬件可能不提供。'
+    return 0
+}
+ls_local_capacity() {
+    printf '\n本地文件系统容量:\n'
+    ls_health_command '文件系统容量' df -hT -l || true
+    printf '\n本地文件系统 inode 使用量:\n'
+    ls_health_command 'inode 使用量' df -i -l || true
+}
+ls_block_overview() {
+    printf '\n磁盘、分区和挂载点:\n'
+    ls_health_available lsblk || { ls_info '缺少 lsblk，跳过块设备信息。'; return 0; }
+    # MOUNTPOINT is retained as a fallback for older util-linux releases.
+    ls_exec lsblk --output NAME,TYPE,SIZE,FSTYPE,MOUNTPOINTS ||
+        ls_health_command '块设备信息' lsblk --output NAME,TYPE,SIZE,FSTYPE,MOUNTPOINT || true
+}
+ls_health() {
+    local proc_root=${LS_PROC_ROOT:-/proc} key value model='' cores=0 load1 load5 load15 rest
+    printf '\n=== 系统资源与温度 ===\n'
+    ls_health_command '系统内核' uname -srmo || true
+    ls_health_command '运行时间和负载' uptime || true
+    if [ -r "$proc_root/cpuinfo" ]; then
+        while IFS=: read -r key value; do
+            key=${key//[[:space:]]/}
+            [ "$key" != processor ] || cores=$((cores+1))
+            if [ -z "$model" ] && { [ "$key" = modelname ] || [ "$key" = Hardware ]; }; then
+                model=${value#"${value%%[![:space:]]*}"}
+            fi
+        done <"$proc_root/cpuinfo"
+    fi
+    [ -z "$model" ] || printf 'CPU: %s\n' "$model"
+    if [ "$cores" -gt 0 ]; then printf '逻辑 CPU 数: %s\n' "$cores"
+    else ls_health_command '在线 CPU 数' getconf _NPROCESSORS_ONLN || true; fi
+    if [ -r "$proc_root/loadavg" ]; then
+        read -r load1 load5 load15 rest <"$proc_root/loadavg" || true
+        printf '1 / 5 / 15 分钟平均负载: %s / %s / %s\n' "${load1:-未知}" "${load5:-未知}" "${load15:-未知}"
+    fi
+    printf '\n内存和 Swap:\n'
+    ls_health_command '内存信息' free -h || true
+    ls_local_capacity
+    ls_block_overview
+    ls_thermal
+}
+ls_disk_node_valid() {
+    [[ "$1" =~ ^/dev/[A-Za-z0-9][A-Za-z0-9._-]*$ ]] && [ -b "$1" ] && [ ! -L "$1" ]
+}
+ls_smart_status() {
+    local device=$1 code=0
+    ls_exec smartctl -H -A -- "$device" || code=$?
+    # smartctl returns a bit mask; a health warning is not a command-line failure.
+    case "$code" in 124|137|143)
+        ls_error "SMART 读取未完成（退出码 $code）；请结合上面的输出检查。"; return 1;;
+    esac
+    if ((code & 7)); then
+        ls_error "SMART 读取失败或设备不支持（状态码 $code）；可能需要 root、直通权限或专用控制器参数。"; return 1
+    fi
+    if ((code & 24)); then
+        ls_error "SMART 报告健康或当前属性告警（状态码 $code），请检查上面的设备报告并备份数据。"; return 1
+    fi
+    if ((code & 224)); then
+        ls_info "SMART 存在历史属性或错误/自检记录告警（状态码 $code），请查看设备报告。"
+    else ls_info '已完成 SMART 健康与属性读取；单次检查不能排除所有硬件故障。'; fi
+    return 0
+}
+ls_storage() {
+    local listing device type extra choice selected found=0
+    local -a disks=()
+    printf '\n=== 磁盘与挂载检查 ===\n'
+    ls_block_overview
+    printf '\n已挂载的实际文件系统:\n'
+    ls_health_command '挂载信息' findmnt --real --output SOURCE,TARGET,FSTYPE,OPTIONS || true
+    ls_local_capacity
+    if ! ls_health_available smartctl; then
+        ls_info '未安装 smartctl，跳过 SMART 健康检查；安装 smartmontools 后可使用本项。'; return 0
+    fi
+    ls_health_available lsblk || { ls_info '缺少 lsblk，无法确认可读设备。'; return 0; }
+    listing=$(ls_exec lsblk -dn -o PATH,TYPE) || { ls_error '无法枚举磁盘，取消 SMART 读取。'; return 1; }
+    while read -r device type extra; do
+        [ "$type" = disk ] && [ -z "$extra" ] || continue
+        ls_disk_node_valid "$device" || continue
+        disks+=("$device")
+    done <<<"$listing"
+    [ "${#disks[@]}" -gt 0 ] || { ls_info '未发现可读取的独立磁盘设备；虚拟机或 RAID 可能不提供直接 SMART。'; return 0; }
+    printf '\n读取 SMART 健康与属性（不启动自检）:\n'
+    for device in "${!disks[@]}"; do printf ' [%s] %s\n' "$((device+1))" "${disks[device]}"; done
+    read -rp '选择磁盘编号（留空返回，读取可能唤醒休眠磁盘）: ' choice || return 0
+    [ -n "$choice" ] || return 0
+    [[ "$choice" =~ ^[1-9][0-9]{0,3}$ ]] && ((choice<=${#disks[@]})) || { ls_error '无效磁盘编号。'; return 1; }
+    selected=${disks[choice-1]}
+    # Re-read after user input to reject disappeared or reclassified devices.
+    listing=$(ls_exec lsblk -dn -o PATH,TYPE) || return 1
+    while read -r device type extra; do
+        if [ "$device" = "$selected" ] && [ "$type" = disk ] && [ -z "$extra" ]; then found=1; break; fi
+    done <<<"$listing"
+    [ "$found" = 1 ] && ls_disk_node_valid "$selected" || { ls_error '磁盘设备已变化，请重新检查。'; return 1; }
+    ls_smart_status "$selected"
+}
+
+# Host identity and clock helpers; all system changes pass through ls_exec.
+ls_identity_python() {
+    /usr/bin/python3 - "$LS_ETC_ROOT" "$@" <<'PY'
+import sys, os, re, json, pathlib, stat, tempfile, difflib
+etc, action, *args = sys.argv[1:]
+etc = os.path.abspath(etc)
+def die(message): raise ValueError(message)
+def canonical(name):
+    name=name.lower()
+    labels=name.split('.')
+    if len(name)>64 or not all(re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?',p) for p in labels):
+        die('主机名须为1至64个字母/数字/连字符或合法点分名称；每段不能以连字符开头或结尾')
+    if name in ('localhost','localhost.localdomain') or not any(c.isalpha() for c in name):
+        die('请使用包含字母的专用主机名，不能使用localhost或IP地址')
+    return name
+def safe(path):
+    p=pathlib.Path(path)
+    for parent in (p,*p.parents):
+        if parent.is_symlink(): die('配置路径包含符号链接: '+str(parent))
+    if p.exists() and not p.is_file(): die('配置路径不是普通文件: '+str(p))
+def read(path):
+    safe(path)
+    if not os.path.exists(path): return ''
+    if os.path.getsize(path)>1024*1024: die('配置文件超过1MiB，停止编辑')
+    return pathlib.Path(path).read_text()
+def record(path,content):
+    original=read(path); exists=os.path.exists(path)
+    info=os.stat(path) if exists else None
+    return dict(path=path,original=original,content=content,exists=exists,
+                mode=stat.S_IMODE(info.st_mode) if info else 0o644,
+                uid=info.st_uid if info else os.geteuid(),gid=info.st_gid if info else os.getegid())
+def write(path,data):
+    fd,tmp=tempfile.mkstemp(dir=os.path.dirname(path),prefix='.local-server-host-')
+    try:
+        with os.fdopen(fd,'w') as out:
+            json.dump(data,out,ensure_ascii=False,indent=2); out.write('\n')
+            out.flush(); os.fsync(out.fileno())
+        os.chmod(tmp,0o600); os.replace(tmp,path)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+try:
+    if action=='validate': print(canonical(args[0]))
+    elif action=='plan':
+        out,name,old_static,old_transient=args
+        name=canonical(name)
+        old_file=read(etc+'/hostname').strip()
+        old_names={n.casefold() for n in (old_static,old_transient,old_file) if n and n.casefold() not in ('localhost','localhost.localdomain')}
+        original=read(etc+'/hosts'); rows=[]; changed=False; local_rows=0
+        for row in original.splitlines(keepends=True):
+            body=row.split('#',1)[0]; fields=body.split()
+            names={item.casefold() for item in fields[1:]}
+            if len(fields)>1 and name in names and fields[0]!='127.0.1.1':
+                die('新主机名已被hosts中的其他地址使用，请先处理该记录')
+            if fields and fields[0]=='127.0.1.1':
+                local_rows+=1
+                if local_rows>1: die('hosts包含多个127.0.1.1记录，请先合并后再修改主机名')
+                if not old_names.intersection(names) and name not in names:
+                    die('现有127.0.1.1记录与当前主机名不同，请先确认并处理该记录')
+                new_names=[]
+                for item in fields[1:]:
+                    candidate=name if item.casefold() in old_names or item.casefold()==name else item
+                    if candidate!=name or name not in new_names: new_names.append(candidate)
+                if new_names!=fields[1:]:
+                    newline=row[len(row.rstrip('\r\n')):]
+                    lead=re.match(r'^[ \t]*',body).group()
+                    comment=' #'+row.split('#',1)[1].rstrip('\r\n') if '#' in row else ''
+                    row=lead+'127.0.1.1\t'+' '.join(new_names)+comment+newline
+                changed=True
+            rows.append(row)
+        content=''.join(rows)
+        if not changed and not any((line.split('#',1)[0].split()[:2]==['127.0.1.1',name]) for line in original.splitlines()):
+            content+=('' if not content or content.endswith('\n') else '\n')+'127.0.1.1\t'+name+'\n'
+        write(out,dict(name=name,static_before=old_static,transient_before=old_transient,
+                       files=[record(etc+'/hostname',name+'\n'),record(etc+'/hosts',content)]))
+    elif action=='preview':
+        data=json.load(open(args[0])); print('新主机名: '+data['name'])
+        for item in data['files']:
+            print(''.join(difflib.unified_diff(item['original'].splitlines(True),item['content'].splitlines(True),
+                                              fromfile=item['path']+' (当前)',tofile=item['path']+' (计划)')))
+    elif action in ('check','apply','restore'):
+        data=json.load(open(args[0]))
+        for item in data['files']:
+            if item['path'] not in (etc+'/hostname',etc+'/hosts'): die('主机名备份路径不正确')
+            safe(item['path'])
+        if action=='check':
+            for item in data['files']:
+                if os.path.exists(item['path'])!=item['exists'] or read(item['path'])!=item['original']:
+                    die('预览后配置已被其他程序修改，请重新操作')
+                if item['exists']:
+                    info=os.stat(item['path'])
+                    if (stat.S_IMODE(info.st_mode),info.st_uid,info.st_gid)!=(item['mode'],item['uid'],item['gid']):
+                        die('预览后配置所有权或权限已改变')
+        else:
+            for item in data['files']:
+                path=item['path']
+                if action=='restore' and not item['exists']:
+                    if os.path.exists(path): os.unlink(path)
+                    continue
+                fd,tmp=tempfile.mkstemp(dir=os.path.dirname(path),prefix='.local-server-host-')
+                try:
+                    with os.fdopen(fd,'w') as out:
+                        out.write(item['original' if action=='restore' else 'content']); out.flush(); os.fsync(out.fileno())
+                    os.chmod(tmp,item['mode'])
+                    if os.geteuid()==0: os.chown(tmp,item['uid'],item['gid'])
+                    os.replace(tmp,path)
+                finally:
+                    if os.path.exists(tmp): os.unlink(tmp)
+    else: die('未知主机名内部操作')
+except Exception as error:
+    print('[FAIL] '+str(error),file=sys.stderr); sys.exit(1)
+PY
+}
+ls_identity_paths_safe() {
+    local path
+    for path in "$LS_ETC_ROOT/hostname" "$LS_ETC_ROOT/hosts"; do
+        if [ -e "$path" ] || [ -L "$path" ]; then ls_path_secure "$path" || return 1
+        else ls_path_secure "$(dirname -- "$path")" directory || return 1; fi
+    done
+}
+ls_hostname_cloud_owned() {
+    [ -e "$LS_ETC_ROOT/cloud/cloud.cfg" ] || [ -d "$LS_ETC_ROOT/cloud/cloud.cfg.d" ]
+}
+ls_set_hostname() (
+    local desired=${1:-} old_static old_transient work backup state failed=0
+    ls_admin_ready && ls_admin_lock || return 1
+    if ls_hostname_cloud_owned; then
+        ls_error '发现cloud-init配置，主机名可能在启动时被重写；请先由管理员解除主机名托管。'; return 1
+    fi
+    ls_identity_paths_safe || { ls_error 'hostname/hosts的路径、权限或所有权不安全。'; return 1; }
+    old_static=$(ls_exec hostnamectl --static) && old_transient=$(ls_exec hostnamectl --transient) || return 1
+    printf '当前静态主机名: %s；运行主机名: %s\n' "${old_static:-未设置}" "${old_transient:-未设置}"
+    if [ -z "$desired" ]; then read -rp '新主机名（如nas01或nas01.home.example）: ' desired || return 1; fi
+    desired=$(ls_identity_python validate "$desired") || return 1
+    if [ "$desired" = "$old_static" ] && [ "$desired" = "$old_transient" ]; then ls_info '主机名已经一致。'; return 0; fi
+    work=$(mktemp -d) || return 1
+    trap 'rm -rf -- "$work"' EXIT
+    ls_identity_python plan "$work/plan.json" "$desired" "$old_static" "$old_transient" &&
+        ls_identity_python preview "$work/plan.json" || return 1
+    ls_info '修改主机名不会自动更新路由器DNS、证书或其他设备保存的名称。'
+    ls_confirm HOSTNAME '修改主机名并维护本机hosts记录' || return 0
+    ls_identity_paths_safe && ls_identity_python check "$work/plan.json" || return 1
+    [ "$(ls_exec hostnamectl --static)" = "$old_static" ] &&
+        [ "$(ls_exec hostnamectl --transient)" = "$old_transient" ] || { ls_error '运行主机名已改变，请重试。'; return 1; }
+    backup=$(ls_admin_backup hostname "$LS_ETC_ROOT/hostname" "$LS_ETC_ROOT/hosts") || return 1
+    ls_path_secure "$backup" directory || return 1
+    state="$backup/hostname-state.json"
+    (umask 077; cp -- "$work/plan.json" "$state") || return 1
+    if ls_exec hostnamectl --static --transient set-hostname "$desired" &&
+       ls_identity_python apply "$state" &&
+       [ "$(ls_exec hostnamectl --static)" = "$desired" ] &&
+       [ "$(ls_exec hostnamectl --transient)" = "$desired" ]; then
+        ls_info "主机名已更新；备份: $backup"; return 0
+    fi
+    ls_error '主机名修改未通过验证，正在恢复。'
+    ls_exec hostnamectl --static set-hostname "$old_static" || failed=1
+    ls_exec hostnamectl --transient set-hostname "$old_transient" || failed=1
+    ls_identity_python restore "$state" || failed=1
+    [ "$(ls_exec hostnamectl --static)" = "$old_static" ] &&
+        [ "$(ls_exec hostnamectl --transient)" = "$old_transient" ] || failed=1
+    if [ "$failed" = 0 ]; then ls_info "已恢复原主机名和配置；备份: $backup"
+    else ls_error "主机名恢复未完成，请检查本地控制台；备份: $backup"; fi
+    return 1
+)
+ls_set_timezone() (
+    local desired=${1:-} original zones
+    ls_admin_ready && ls_admin_lock || return 1
+    original=$(ls_exec timedatectl show --property=Timezone --value) && zones=$(ls_exec timedatectl list-timezones) || return 1
+    printf '当前时区: %s\n' "$original"
+    if [ -z "$desired" ]; then read -rp '新时区（如Asia/Shanghai、UTC；菜单可查看完整列表）: ' desired || return 1; fi
+    if ! grep -Fxq -- "$desired" <<< "$zones" || [[ "$desired" == *$'\n'* || -z "$desired" ]]; then
+        ls_error '该时区不在系统时区列表中。'; return 1
+    fi
+    if ! grep -Fxq -- "$original" <<< "$zones" || [ -z "$original" ]; then ls_error '无法确定可恢复的原时区。'; return 1; fi
+    [ "$desired" != "$original" ] || { ls_info '时区已经一致。'; return 0; }
+    ls_confirm TIMEZONE "将时区改为 $desired" || return 0
+    [ "$(ls_exec timedatectl show --property=Timezone --value)" = "$original" ] || { ls_error '时区已被其他程序改变，请重试。'; return 1; }
+    if ls_exec timedatectl set-timezone "$desired" && [ "$(ls_exec timedatectl show --property=Timezone --value)" = "$desired" ]; then
+        ls_info "时区已设置为 $desired；系统时间戳保持原值。"; return 0
+    fi
+    ls_error '时区修改未通过验证，正在恢复。'
+    if ls_exec timedatectl set-timezone "$original" && [ "$(ls_exec timedatectl show --property=Timezone --value)" = "$original" ]; then ls_info "已恢复原时区: $original"
+    else ls_error "时区恢复失败，请在本地控制台设置原时区: $original"; fi
+    return 1
+)
+ls_enable_ntp() (
+    local can enabled synced
+    ls_admin_ready && ls_admin_lock || return 1
+    can=$(ls_exec timedatectl show --property=CanNTP --value) &&
+        enabled=$(ls_exec timedatectl show --property=NTP --value) || return 1
+    case "$enabled" in yes|true) ;; no|false)
+        case "$can" in yes|true) ;; *) ls_error '系统没有可由timedatectl管理的校时服务，请先安装并配置适用的NTP客户端。'; return 1;; esac
+        ls_confirm NTP '启用已有的自动校时服务' || return 0
+        if ! ls_exec timedatectl set-ntp true; then
+            ls_error '启用自动校时失败，请检查校时服务状态。'; return 1
+        fi
+        enabled=$(ls_exec timedatectl show --property=NTP --value) || return 1
+        case "$enabled" in yes|true) ;; *) ls_error '校时服务未报告启用成功，请检查服务状态。'; return 1;; esac ;;
+        *) ls_error '无法确定当前NTP状态，停止修改。'; return 1;;
+    esac
+    synced=$(ls_exec timedatectl show --property=NTPSynchronized --value) || return 1
+    case "$synced" in yes|true) ls_info '自动校时已启用，系统报告时间已同步。';;
+        *) ls_info '自动校时已启用，当前尚未确认同步；请检查内网/公网NTP可达性并稍后查看状态。';; esac
+)
+ls_identity_time_status() {
+    printf '\n=== 主机名称 ===\n'; ls_exec hostnamectl status || true
+    printf '\n=== 时区与时间同步 ===\n'; ls_exec timedatectl status || true
+}
+ls_identity_time_menu() {
+    local choice
+    while true; do
+        printf '\n=== 主机名、时区与自动校时 ===\n'
+        echo ' [1] 查看主机名、时区和同步状态'
+        echo ' [2] 修改主机名并维护本机hosts记录'
+        echo ' [3] 设置时区'
+        echo ' [4] 查看系统可用时区'
+        echo ' [5] 启用已有的自动校时服务'
+        echo ' [q] 返回'
+        read -rp '请选择: ' choice || return 0
+        case "$choice" in 1) ls_identity_time_status;;2) ls_set_hostname;;3) ls_set_timezone;;
+            4) ls_exec timedatectl list-timezones;;5) ls_enable_ntp;;q|Q) return 0;;*) ls_error '无效选择。';; esac
+    done
+}
+
+ls_port_validate() {
+    /usr/bin/python3 - "$@" <<'PY'
+import sys, ipaddress, re
+try:
+    host,port=sys.argv[1:]
+    if not re.fullmatch(r'[0-9]{1,5}',port) or not 1<=int(port)<=65535:
+        raise ValueError('端口必须是1到65535的整数')
+    try:
+        ip=ipaddress.ip_address(host)
+        if ip.is_multicast or ip.is_unspecified or '%' in host:
+            raise ValueError('需要明确的单播IP，不支持带scope的IPv6')
+    except ValueError:
+        domain=host[:-1] if host.endswith('.') else host
+        if len(domain)>253 or not domain or ':' in host or '%' in host or re.fullmatch(r'[0-9.]+',host):
+            raise ValueError('请输入有效IP或域名，不包含URL或路径')
+        if any(not re.fullmatch(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?',label) for label in domain.split('.')):
+            raise ValueError('请输入有效IP或域名，不包含URL或路径')
+except Exception as e:
+    print('[FAIL] '+str(e),file=sys.stderr); sys.exit(1)
+PY
+}
+ls_tcp_probe() (
+    local host=$1 port=$2 LS_COMMAND_DEADLINE=$((SECONDS+12))
+    ls_port_validate "$host" "$port" || return 1
+    ls_exec /usr/bin/python3 - "$host" "$port" <<'PY'
+import sys,socket,time
+host,port=sys.argv[1:]; started=time.monotonic(); seen=set(); errors=[]
+try:
+    addresses=socket.getaddrinfo(host,int(port),type=socket.SOCK_STREAM)
+except OSError as e:
+    print('域名/IP解析失败: '+str(e)); sys.exit(1)
+for family,kind,proto,_,addr in addresses:
+    if addr in seen: continue
+    seen.add(addr)
+    remaining=8-(time.monotonic()-started)
+    if remaining<=0 or len(seen)>8: break
+    try:
+        with socket.socket(family,kind,proto) as conn:
+            conn.settimeout(min(2,remaining)); conn.connect(addr)
+        print('TCP连接成功: %s:%s → %s，%.0f毫秒'%(host,port,addr[0],(time.monotonic()-started)*1000))
+        print('此结果仅验证TCP连接，未验证应用协议、认证或TLS证书。')
+        sys.exit(0)
+    except OSError as e:
+        errors.append('%s: %s'%(addr[0],e))
+print('TCP连接未成功（拒绝、超时或网络不可达）:')
+for error in errors: print('  '+error)
+sys.exit(1)
+PY
+)
+ls_port_menu() {
+    local host port result
+    read -rp '目标IP或域名（可填本机/内网地址，不含http://）: ' host || return 0
+    read -rp 'TCP端口（如22 / 443 / 445）: ' port || return 0
+    result=0
+    ls_tcp_probe "$host" "$port" || result=$?
+    [ "$result" != 124 ] && [ "$result" != 137 ] || ls_error '解析或连接超时，请检查DNS与目标网络。'
+    return "$result"
+}
 local_server_main() {
     export LC_ALL=C
     export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -743,14 +1399,22 @@ local_server_main() {
         echo ' [3] 恢复DHCP自动获取IPv4'
         echo ' [4] 仅修改DNS（支持内网解析服务器）'
         echo ' [5] 网关、域名解析、邻居与监听端口诊断'
-        echo ' [6] 保存私有网络诊断报告'
+        echo ' [6] 保存私有系统与网络诊断报告'
         echo ' [7] 查看备份 / 恢复 / 确认待保留配置'
+        echo ' [8] 系统资源、温度与磁盘容量'
+        echo ' [9] 磁盘、挂载与SMART健康检查'
+        echo ' [10] 主机名、时区与自动校时'
+        echo ' [11] 本地服务：状态 / 日志 / 重启 / 开机自启'
+        echo ' [12] 系统日志与启动异常诊断'
+        echo ' [13] 指定主机TCP端口连通测试'
         echo ' [q] 返回'
         read -rp '请选择: ' choice || return 0
         case "$choice" in
             1) ls_status;;2) ls_configure static;;3) ls_configure dhcp;;4) ls_configure dns;;
             5) ls_diagnose;;6) [ "$(id -u)" = 0 ] && ls_report || ls_error '保存报告需要root。';;
-            7) ls_backups;;q|Q) return 0;;*) ls_error '无效选择。';;
+            7) ls_backups;;8) ls_health;;9) ls_storage;;10) ls_identity_time_menu;;
+            11) ls_services_menu;;12) ls_logs_menu;;13) ls_port_menu;;
+            q|Q) return 0;;*) ls_error '无效选择。';;
         esac
     done
 }

@@ -575,8 +575,8 @@ echo 'PASS: advanced Netplan address/alias refusal, runtime address/gateway/DNS 
 # Exercise the real timeout wrapper with a harmless child process only.
 (
     source "$ROOT/local-server.sh"
-    exec 8>"$TMP/fd8" 9>"$TMP/fd9"
-    ls_exec /bin/bash -c 'test ! -e /proc/$$/fd/8 && test ! -e /proc/$$/fd/9' || fail 'external commands inherited transaction lock descriptors'
+    exec 7>"$TMP/fd7" 8>"$TMP/fd8" 9>"$TMP/fd9"
+    ls_exec /bin/bash -c 'test ! -e /proc/$$/fd/7 && test ! -e /proc/$$/fd/8 && test ! -e /proc/$$/fd/9' || fail 'external commands inherited administration or transaction lock descriptors'
     LS_COMMAND_DEADLINE=$SECONDS
     if ls_exec /bin/true; then fail 'expired command deadline accepted'; fi
 )
