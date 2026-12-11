@@ -143,12 +143,13 @@ handle_lock() {
 
 # --- 平台适配、APT 镜像测速与 BBR ---
 MODULE_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-for dependency in lib/platform.sh lib/apt.sh lib/bbr.sh lib/apt-rewrite.awk; do
+for dependency in lib/platform.sh lib/apt.sh lib/bbr.sh lib/fail2ban.sh lib/apt-rewrite.awk; do
     [ -r "$MODULE_DIR/$dependency" ] || { ui_fail "缺少 $dependency，请从 install.sh 更新基础加固模块。"; return 1 2>/dev/null || exit 1; }
 done
 source "$MODULE_DIR/lib/platform.sh"
 source "$MODULE_DIR/lib/apt.sh"
 source "$MODULE_DIR/lib/bbr.sh"
+source "$MODULE_DIR/lib/fail2ban.sh"
 
 load_os_release() {
     [ -r /etc/os-release ] || return 1
@@ -247,7 +248,7 @@ init_bbr_variants() {
         echo -e "${CYAN}${I_INFO} 当前内核可用 BBR: ${GREEN}$(printf '%s' "$variants" | tr '\n' ' ')${RESET}"
         return 0
     fi
-    ui_warn "当前内核未注册 BBR；不会自动下载或更换第三方内核。"
+    ui_warn "当前尚未注册 BBR；执行开启时将检测模块并准备必要工具。"
     return 1
 }
 
@@ -266,7 +267,7 @@ init_audit() {
     if [ "${SEC_PLATFORM:-}" != rhel ]; then
         add_item "自动优化 APT 软件源" "清华/阿里/腾讯测速，签名验证" "修改 .list/.sources；安全更新保留官方源" "false" "TRUE"
     fi
-    add_item "开启 TCP BBR 加速" "提升部分网络场景吞吐" "只启用当前内核模块；不换内核" "sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null | grep -Eq '^bbr(2|3)?$'" "TRUE"
+    add_item "开启 TCP BBR 加速" "提升部分网络场景吞吐" "可能安装 procps/kmod 或当前内核官方模块包；不换内核" "bbr_sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null | grep -Eq '^bbr(2|3)?$'" "TRUE"
     add_item "系统资源限制优化" "提升系统高并发处理能力" "无" "grep -q 'soft nofile 65535' /etc/security/limits.conf" "FALSE"
     add_item "安装装机必备软件" "预装 curl/wget/vim/git/网络诊断工具" "占用少量磁盘空间" "command -v curl >/dev/null && command -v wget >/dev/null && command -v vim >/dev/null && command -v git >/dev/null && command -v ping >/dev/null && command -v nslookup >/dev/null" "FALSE"
 
@@ -295,7 +296,7 @@ init_audit() {
     # 7. 审计与更新
     add_item "时间同步(Chrony)" "确保日志时间准确可追溯" "无" "command -v chronyd >/dev/null || systemctl is-active --quiet systemd-timesyncd" "FALSE"
     add_item "日志自动轮转(500M)" "防止日志爆满占死磁盘" "减少历史日志保留" "grep -q '^SystemMaxUse=500M' /etc/systemd/journald.conf" "FALSE"
-    add_item "Fail2ban 最佳防护" "自动封禁暴力破解 IP" "误输多次密码也会被封" "command -v fail2ban-server >/dev/null" "FALSE"
+    add_item "Fail2ban SSH 防护" "自动识别日志和 SSH 端口，封禁暴力破解 IP" "误输多次密码也会被封" "fail2ban_is_protected" "TRUE"
 }
 
 # 与 SSH 策略中心使用相同的合并/校验/回滚逻辑，不能把选项追加到
@@ -348,15 +349,7 @@ apply_fix() {
         "记录恶意数据包") sysctl -w net.ipv4.conf.all.log_martians=1 >/dev/null 2>&1 ;;
         "时间同步(Chrony)") smart_install chrony && { systemctl enable --now chronyd >/dev/null 2>&1 || systemctl enable --now chrony >/dev/null 2>&1; } ;;
         "日志自动轮转(500M)") sed -i '/^SystemMaxUse/d' /etc/systemd/journald.conf; echo "SystemMaxUse=500M" >> /etc/systemd/journald.conf; systemctl restart systemd-journald ;;
-        "Fail2ban 最佳防护") smart_install "fail2ban" && { cat > /etc/fail2ban/jail.local <<'EOF'
-[DEFAULT]
-bantime = 1h
-findtime = 10m
-maxretry = 5
-[sshd]
-enabled = true
-EOF
-            systemctl enable --now fail2ban >/dev/null 2>&1; } ;;
+        "Fail2ban SSH 防护") install_fail2ban ;;
             
     esac
 }

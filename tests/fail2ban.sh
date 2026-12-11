@@ -1,0 +1,210 @@
+#!/usr/bin/env bash
+# Offline service/package/firewall fixtures. Never change the live system.
+set -euo pipefail
+ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+TMP=$(mktemp -d)
+trap 'rm -rf -- "$TMP"' EXIT
+fail() { echo "FAIL: $*" >&2; exit 1; }
+eq() { [ "$1" = "$2" ] || fail "$3: [$1] != [$2]"; }
+ui_info() { :; }; ui_ok() { :; }; ui_warn() { :; }; ui_fail() { :; }
+source "$ROOT/lib/fail2ban.sh"
+
+fixture() {
+    F2B_CONFIG_DIR="$TMP/$1/config" F2B_BACKUP_ROOT="$TMP/$1/backups" F2B_LOCK_FILE="$TMP/$1/run/fail2ban.lock"
+    F2B_AUTH_LOG="$TMP/$1/auth.log" F2B_SECURE_LOG="$TMP/$1/secure" F2B_PYTHON=mock_python
+    ACTIVE="$TMP/$1/active" ENABLED="$TMP/$1/enabled" CALLS="$TMP/$1/calls"
+    MANAGED="$F2B_CONFIG_DIR/jail.d/$F2B_MANAGED_NAME"
+    mkdir -p "$F2B_CONFIG_DIR/jail.d" "$F2B_CONFIG_DIR/action.d"
+    touch "$F2B_CONFIG_DIR/action.d/nftables-multiport.conf" "$F2B_CONFIG_DIR/action.d/iptables-multiport.conf"
+    printf '[DEFAULT]\nignoreip = 127.0.0.1 192.0.2.1\n[custom-jail]\nenabled = false\n' > "$F2B_CONFIG_DIR/jail.local"
+    cp "$F2B_CONFIG_DIR/jail.local" "$TMP/$1/jail-original"
+    printf 0 > "$ACTIVE"; printf 0 > "$ENABLED"; : > "$CALLS"
+    SSH_OUTPUT=$'port 22\nport 2222\nport 22'
+    SSH_ERROR=0 SOCKET1=0 SOCKET2=0 LISTEN1='[::]:2200 (Stream)' LISTEN2='0.0.0.0:2223 (Stream)'
+    JOURNAL_OK=1 PYTHON_OK=1 NFT_OK=1 IPT_OK=1 MASKED=0 HOST_READY=1
+    VALIDATE_FAIL=0 START_FAIL=0 ENABLE_FAIL=0 JAIL_FAIL=0 PORT_OVERRIDE="" PACKAGE_FAIL=0
+}
+id() { printf '0\n'; }
+stat() {
+    if [ "$*" = "-c %u $(dirname "$F2B_LOCK_FILE")" ]; then printf '0\n'
+    else command stat "$@"; fi
+}
+sshd() { [ "$SSH_ERROR" = 0 ] || return 1; printf '%s\n' "$SSH_OUTPUT"; }
+mock_python() { [ "$PYTHON_OK" = 1 ]; }
+journalctl() { [ "$JOURNAL_OK" = 1 ]; }
+nft() { [ "$NFT_OK" = 1 ]; }
+iptables() { [ "$IPT_OK" = 1 ]; }
+sleep() { :; }
+smart_install() {
+    printf 'install %s\n' "$*" >> "$CALLS"
+    # Model a package post-install starting/enabling the default service.
+    printf 1 > "$ACTIVE"; printf 1 > "$ENABLED"
+    [ "$PACKAGE_FAIL" = 0 ]
+}
+systemctl() {
+    case "$*" in
+        show-environment) [ "$HOST_READY" = 1 ];;
+        'is-active --quiet fail2ban') [ "$(cat "$ACTIVE")" = 1 ];;
+        'is-active --quiet ssh.socket') [ "$SOCKET1" = 1 ];;
+        'is-active --quiet sshd.socket') [ "$SOCKET2" = 1 ];;
+        'show ssh.socket --property=Listen --value') printf '%s\n' "$LISTEN1";;
+        'show sshd.socket --property=Listen --value') printf '%s\n' "$LISTEN2";;
+        'is-enabled fail2ban')
+            if [ "$MASKED" = 1 ]; then echo masked; return 1; fi
+            if [ "$(cat "$ENABLED")" = 1 ]; then echo enabled; else echo disabled; return 1; fi;;
+        'is-enabled --quiet fail2ban') [ "$(cat "$ENABLED")" = 1 ];;
+        'restart fail2ban')
+            printf 'restart\n' >> "$CALLS"
+            if [ "$START_FAIL" = 1 ]; then printf 0 > "$ACTIVE"; return 1; fi
+            printf 1 > "$ACTIVE";;
+        'enable fail2ban')
+            printf 'enable\n' >> "$CALLS"
+            [ "$ENABLE_FAIL" = 0 ] || return 1
+            printf 1 > "$ENABLED";;
+        'disable fail2ban') printf 'disable\n' >> "$CALLS"; printf 0 > "$ENABLED";;
+        'stop fail2ban') printf 'stop\n' >> "$CALLS"; printf 0 > "$ACTIVE";;
+        *) fail "unexpected systemctl: $*";;
+    esac
+}
+fail2ban-client() {
+    case "$*" in
+        "-c $F2B_CONFIG_DIR -t") printf 'validate\n' >> "$CALLS"; [ "$VALIDATE_FAIL" = 0 ];;
+        'status sshd') [ "$(cat "$ACTIVE")" = 1 ] && [ "$JAIL_FAIL" = 0 ];;
+        'get sshd action nftables-multiport port'|'get sshd action iptables-multiport port')
+            if [ -n "$PORT_OVERRIDE" ]; then echo "$PORT_OVERRIDE"
+            else awk '$1=="port" {print $3}' "$MANAGED"; fi;;
+        'get sshd journalmatch') grep '^journalmatch' "$MANAGED";;
+        'get sshd logpath') grep '^logpath' "$MANAGED";;
+        *) fail "unexpected fail2ban-client: $*";;
+    esac
+}
+
+fixture ports
+eq "$(fail2ban_ssh_ports)" 22,2222 'effective SSH config ports'
+SOCKET1=1; LISTEN1=$'0.0.0.0:2200 (Stream)\n[::]:2200 (Stream)'
+eq "$(fail2ban_ssh_ports)" 2200 'socket listener overrides config'
+SOCKET2=1
+eq "$(fail2ban_ssh_ports)" 2200,2223 'all active socket listeners'
+LISTEN1='/run/unknown (Stream)'
+if fail2ban_ssh_ports >/dev/null; then fail 'unrecognized socket accepted'; fi
+SOCKET1=0 SOCKET2=0 SSH_OUTPUT='port 65536'
+if fail2ban_ssh_ports >/dev/null; then fail 'invalid port accepted'; fi
+SSH_ERROR=1
+if fail2ban_ssh_ports >/dev/null; then fail 'invalid SSH config accepted'; fi
+echo 'PASS: effective SSH ports, socket activation, duplicate and invalid listeners'
+
+fixture backends
+fail2ban_select_backend
+eq "$F2B_BACKEND:$F2B_LOGPATH" systemd: 'journal without auth.log'
+PYTHON_OK=0; touch "$F2B_AUTH_LOG"
+fail2ban_select_backend
+eq "$F2B_BACKEND:$F2B_LOGPATH" "polling:$F2B_AUTH_LOG" 'auth log fallback'
+rm "$F2B_AUTH_LOG"; touch "$F2B_SECURE_LOG"
+fail2ban_select_backend
+eq "$F2B_BACKEND:$F2B_LOGPATH" "polling:$F2B_SECURE_LOG" 'RPM log fallback'
+rm "$F2B_SECURE_LOG"
+if fail2ban_select_backend; then fail 'missing logs accepted'; fi
+fail2ban_select_action
+eq "$F2B_ACTION" nftables-multiport 'nftables preferred'
+NFT_OK=0
+fail2ban_select_action
+eq "$F2B_ACTION" iptables-multiport 'iptables fallback'
+IPT_OK=0
+if fail2ban_select_action; then fail 'unusable firewall accepted'; fi
+echo 'PASS: journal/log file selection and firewall capability checks'
+
+fixture success
+install_fail2ban
+eq "$(cat "$ACTIVE")$(cat "$ENABLED")" 11 'running and enabled'
+cmp "$F2B_CONFIG_DIR/jail.local" "$TMP/success/jail-original"
+grep -q '^backend = systemd$' "$MANAGED"
+grep -q '^port = 22,2222$' "$MANAGED"
+grep -q '_COMM=sshd-session' "$MANAGED"
+grep -q '^install fail2ban python3-systemd nftables$' "$CALLS"
+eq "$(stat -c %a "$F2B_BACKUP_ROOT")" 700 'private backup root'
+cp "$MANAGED" "$TMP/first-config"
+install_fail2ban
+cmp "$MANAGED" "$TMP/first-config"
+echo 'PASS: explicit dependencies, scoped drop-in, active verification and repeat installation'
+
+fixture validation-failure
+printf '# Managed by sec-toolbox Fail2ban SSH protection.\n[sshd]\nenabled = false\n' > "$MANAGED"
+cp "$MANAGED" "$TMP/previous-config"
+printf 1 > "$ACTIVE"; printf 1 > "$ENABLED"
+VALIDATE_FAIL=1
+if install_fail2ban >/dev/null 2>&1; then fail 'configuration test failure accepted'; fi
+cmp "$MANAGED" "$TMP/previous-config"
+eq "$(cat "$ACTIVE")$(cat "$ENABLED")" 11 'old service state after validation failure'
+eq "$(grep -c '^restart$' "$CALLS")" 1 'only rollback restarts previous daemon'
+
+fixture startup-failure
+START_FAIL=1
+if install_fail2ban >/dev/null 2>&1; then fail 'startup failure accepted'; fi
+[ ! -e "$MANAGED" ] || fail 'failed new drop-in retained'
+eq "$(cat "$ACTIVE")$(cat "$ENABLED")" 00 'original disabled/stopped state restored'
+cmp "$F2B_CONFIG_DIR/jail.local" "$TMP/startup-failure/jail-original"
+
+fixture enable-failure
+printf '# Managed by sec-toolbox Fail2ban SSH protection.\n[sshd]\nenabled = false\n' > "$MANAGED"
+printf 1 > "$ACTIVE"
+ENABLE_FAIL=1
+if install_fail2ban >/dev/null 2>&1; then fail 'enable failure accepted'; fi
+cmp "$MANAGED" "$TMP/previous-config"
+eq "$(cat "$ACTIVE")$(cat "$ENABLED")" 10 'running but disabled state restored'
+
+fixture runtime-override
+PORT_OVERRIDE=22222
+if install_fail2ban >/dev/null 2>&1; then fail 'overridden runtime port accepted'; fi
+[ ! -e "$MANAGED" ] || fail 'ineffective new drop-in retained'
+eq "$(cat "$ACTIVE")$(cat "$ENABLED")" 00 'runtime failure rollback'
+
+fixture package-failure
+PACKAGE_FAIL=1
+if install_fail2ban >/dev/null 2>&1; then fail 'package failure accepted'; fi
+eq "$(cat "$ACTIVE")$(cat "$ENABLED")" 00 'post-install service state rolled back'
+echo 'PASS: package/configuration/startup/runtime/enable failures restore config and service state'
+
+fixture gates
+mkdir -p -m 700 "$(dirname "$F2B_LOCK_FILE")"
+ln -s "$F2B_CONFIG_DIR/jail.local" "$F2B_LOCK_FILE"
+if install_fail2ban >/dev/null 2>&1; then fail 'lock symlink accepted'; fi
+cmp "$F2B_CONFIG_DIR/jail.local" "$TMP/gates/jail-original"
+[ ! -s "$CALLS" ] || fail 'package installation before lock symlink check'
+rm "$F2B_LOCK_FILE"
+MASKED=1
+if install_fail2ban >/dev/null 2>&1; then fail 'masked service accepted'; fi
+[ ! -s "$CALLS" ] || fail 'package installation before masked check'
+MASKED=0
+printf '# administrator config\n' > "$MANAGED"
+if install_fail2ban >/dev/null 2>&1; then fail 'unowned config overwritten'; fi
+grep -q '^# administrator config$' "$MANAGED"
+[ ! -s "$CALLS" ] || fail 'package installation before ownership check'
+rm "$MANAGED"
+ln -s "$F2B_CONFIG_DIR/jail.local" "$MANAGED"
+if install_fail2ban >/dev/null 2>&1; then fail 'config symlink accepted'; fi
+[ ! -s "$CALLS" ] || fail 'package installation before symlink check'
+rm "$MANAGED"
+HOST_READY=0
+if install_fail2ban >/dev/null 2>&1; then fail 'missing systemd accepted'; fi
+[ ! -s "$CALLS" ] || fail 'package installation before systemd check'
+echo 'PASS: masked service, unowned config, symlink and systemd guards'
+
+fixture audit
+if fail2ban_is_protected; then fail 'installed but stopped service marked protected'; fi
+printf 1 > "$ACTIVE"; JAIL_FAIL=1
+if fail2ban_is_protected; then fail 'missing SSH jail marked protected'; fi
+JAIL_FAIL=0
+fail2ban_is_protected || fail 'healthy SSH jail not detected'
+(
+    set +e
+    source "$ROOT/system-hardening.sh"
+    trap - EXIT
+    set -e
+    install_fail2ban() { echo routed > "$TMP/hardening-route"; }
+    TITLES[1]='Fail2ban SSH 防护'
+    apply_fix 1 >/dev/null
+    eq "$(cat "$TMP/hardening-route")" routed 'hardening delegates to shared installer'
+)
+echo 'PASS: audit requires a running SSH jail; hardening routes to shared installer'
+bash -n "$ROOT/lib/fail2ban.sh" "$ROOT/system-hardening.sh" "${BASH_SOURCE[0]}"
+echo 'All Fail2ban tests passed.'

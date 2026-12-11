@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # <SEC_SCRIPT_MARKER_v2.3>
-# Docker and Swap utility. No action until explicitly selected and confirmed.
+# Miscellaneous server utilities: Docker, Swap and certificates. No action until explicitly selected and confirmed.
 MODULE_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd) || exit 1
 ui_info() { printf '[INFO] %s\n' "$*"; }
 ui_ok() { printf '[ OK ] %s\n' "$*"; }
@@ -8,16 +8,16 @@ ui_warn() { printf '[WARN] %s\n' "$*"; }
 ui_fail() { printf '[FAIL] %s\n' "$*" >&2; }
 confirm_action() { local input; read -rp "请输入 $1 确认（其他输入取消）: " input && [ "$input" = "$1" ]; }
 for dependency in lib/platform.sh lib/docker.sh lib/swap.sh lib/certificate.sh; do
-    [ -r "$MODULE_DIR/$dependency" ] || { ui_fail "缺少 $dependency，请从 install.sh 下载 Docker / Swap 模块。"; return 1 2>/dev/null || exit 1; }
+    [ -r "$MODULE_DIR/$dependency" ] || { ui_fail "缺少 $dependency，请从 install.sh 下载 杂项模块。"; return 1 2>/dev/null || exit 1; }
     source "$MODULE_DIR/$dependency"
 done
 
-docker_swap_main() {
+miscellaneous_main() {
     [ "$(id -u)" -eq 0 ] || { ui_fail '请以 root 运行。'; return 1; }
     export LC_ALL=C
     local choice
     while true; do
-        printf '\n=== Docker / Swap 管理 ===\n'
+        printf '\n=== 杂项管理（Miscellaneous） ===\n'
         echo ' [1] 安装 Docker Engine + Compose（官方源优先，国内安装源兜底）'
         echo ' [2] 检测 Docker Hub / 配置可信的镜像加速地址'
         echo ' [3] 查看内存与 Swap 建议'
@@ -36,4 +36,4 @@ docker_swap_main() {
         esac
     done
 }
-if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then docker_swap_main; fi
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then miscellaneous_main; fi

@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 TMP=$(mktemp -d)
 trap 'rm -rf -- "$TMP"' EXIT
-source "$ROOT/docker-swap.sh"
+source "$ROOT/miscellaneous.sh"
 ui_info() { :; }; ui_ok() { :; }; ui_warn() { :; }; ui_fail() { echo "$*" >&2; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 eq() { [ "$1" = "$2" ] || fail "$3: got [$1], expected [$2]"; }
@@ -210,11 +210,73 @@ echo 'PASS: RPM source rendering and package signature enforcement'
 echo 'PASS: Docker official-first fallback, retained valid repo, complete failure, existing runtime refusal'
 (
     source "$ROOT/install.sh"
-    download_script() { printf '%s\n' "$1" >> "$TMP/docker-swap-downloads"; }
-    download_module docker-swap.sh
-    for part in lib/platform.sh lib/docker.sh lib/swap.sh lib/certificate.sh docker-swap.sh; do grep -qx "$part" "$TMP/docker-swap-downloads"; done
-    eq "$(wc -l < "$TMP/docker-swap-downloads" | tr -d ' ')" 5 'Docker / Swap dependencies'
+    download_script() { printf '%s\n' "$1" >> "$TMP/miscellaneous-downloads"; }
+    download_module miscellaneous.sh
+    for part in lib/platform.sh lib/docker.sh lib/swap.sh lib/certificate.sh miscellaneous.sh; do grep -qx "$part" "$TMP/miscellaneous-downloads"; done
+    eq "$(wc -l < "$TMP/miscellaneous-downloads" | tr -d ' ')" 5 'Miscellaneous dependencies'
+    : > "$TMP/miscellaneous-downloads"
+    download_script() {
+        printf '%s\n' "$1" >> "$TMP/miscellaneous-downloads"
+        [ "$1" != lib/certificate.sh ]
+    }
+    if download_module miscellaneous.sh; then fail 'missing certificate library accepted'; fi
+    if grep -qx miscellaneous.sh "$TMP/miscellaneous-downloads"; then fail 'entrypoint installed before its dependencies'; fi
 )
-echo 'PASS: Docker / Swap installer downloads all required dependencies'
-for file in "$ROOT/docker-swap.sh" "$ROOT/lib/docker.sh" "$ROOT/lib/swap.sh" "$ROOT/install.sh"; do bash -n "$file"; done
-echo 'All Docker/Swap tests passed.'
+echo 'PASS: Miscellaneous dependencies include certificates and stop on a failed dependency'
+(
+    # Exercise the real downloader with fake HTTPS responses, including saved mirrors.
+    source "$ROOT/install.sh"
+    mkdir -p "$TMP/download-targets"
+    cd "$TMP/download-targets"
+    SEC_LOCAL_MODE=0
+    SEC_GITHUB_ACCEL_FILE="$TMP/download-targets/preferred-mirrors"
+    cmd_exists() { [ "$1" = wget ]; }
+    wget() {
+        printf '%s\n' "$6" > "$TMP/downloaded-url"
+        printf '#!/usr/bin/env bash\n# <SEC_SCRIPT_MARKER_v2.3>\necho fixture\n' > "$5"
+    }
+    download_script miscellaneous.sh >/dev/null
+    eq "$(cat "$TMP/downloaded-url")" 'https://gh-proxy.org/https://raw.githubusercontent.com/aichenshidelibing/linux-server-toolbox/main/miscellaneous.sh' 'new repository default URL'
+    [ -x miscellaneous.sh ] || fail 'new entrypoint not saved as executable'
+    printf 'https://mirror.example/https://raw.githubusercontent.com\n' > "$SEC_GITHUB_ACCEL_FILE"
+    download_script lib/fail2ban.sh >/dev/null
+    eq "$(cat "$TMP/downloaded-url")" 'https://mirror.example/https://raw.githubusercontent.com/aichenshidelibing/linux-server-toolbox/main/lib/fail2ban.sh' 'new repository mirror URL and Fail2ban whitelist'
+    [ -f lib/fail2ban.sh ] || fail 'Fail2ban library not downloaded'
+    rm -f "$TMP/downloaded-url"
+    if download_script docker-swap.sh >/dev/null; then fail 'obsolete module name accepted'; fi
+    [ ! -e "$TMP/downloaded-url" ] || fail 'obsolete module requested from network'
+)
+echo 'PASS: renamed repository URLs, mirror routing, Fail2ban whitelist, obsolete filename rejection'
+(
+    # Reproduce a first download on a Debian server without depending on this host OS.
+    source "$ROOT/install.sh"
+    mkdir -p "$TMP/hardening-download"
+    cd "$TMP/hardening-download"
+    download_script() {
+        printf '%s\n' "$1" >> "$TMP/hardening-downloads"
+        if [ "$1" = lib/platform.sh ]; then
+            mkdir -p lib
+            printf 'detect_platform() { SEC_PLATFORM=debian; }\n' > lib/platform.sh
+        fi
+    }
+    download_module system-hardening.sh
+    for part in lib/platform.sh lib/apt.sh lib/bbr.sh lib/fail2ban.sh lib/apt-rewrite.awk platforms/debian.sh ssh-policy.sh system-hardening.sh; do
+        grep -qx "$part" "$TMP/hardening-downloads" || fail "missing hardening dependency: $part"
+    done
+    eq "$(wc -l < "$TMP/hardening-downloads" | tr -d ' ')" 8 'hardening dependency count'
+)
+echo 'PASS: new hardening installs fetch the Fail2ban library and only the selected platform'
+(
+    # The renamed menu retains all actions, including the certificate item.
+    id() { printf '0\n'; }
+    install_docker() { printf 'docker\n' >> "$TMP/miscellaneous-menu"; }
+    configure_docker_mirror() { printf 'mirror\n' >> "$TMP/miscellaneous-menu"; }
+    show_swap_plan() { printf 'plan\n' >> "$TMP/miscellaneous-menu"; }
+    create_swap() { printf 'swap\n' >> "$TMP/miscellaneous-menu"; }
+    certificate_issue() { printf 'certificate\n' >> "$TMP/miscellaneous-menu"; }
+    miscellaneous_main <<< $'1\n2\n3\n4\n5\nq' >/dev/null
+    eq "$(cat "$TMP/miscellaneous-menu")" $'docker\nmirror\nplan\nswap\ncertificate' 'renamed menu routes all existing actions'
+)
+echo 'PASS: renamed Miscellaneous menu retains Docker, Swap, and certificate actions'
+for file in "$ROOT/miscellaneous.sh" "$ROOT/lib/docker.sh" "$ROOT/lib/swap.sh" "$ROOT/install.sh"; do bash -n "$file"; done
+echo 'All Miscellaneous tests passed.'

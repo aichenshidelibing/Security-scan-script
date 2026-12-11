@@ -150,8 +150,121 @@ echo 'PASS: DEB822/list, security split, signing options, third-party preservati
 
 
 source "$ROOT/lib/bbr.sh"
+# Exercise real command resolution with an sbin-free PATH. These are private
+# fixture executables; no host sysctl or module command can run.
+(
+    mkdir -p "$TMP/bbr-sbin" "$TMP/empty-path"
+    printf '#!/bin/bash\nprintf "reno cubic bbr\\n"\n' > "$TMP/bbr-sbin/sysctl"
+    printf '#!/bin/bash\nprintf "%%s\\n" "$1" > "$BBR_TEST_LOADED"\n' > "$TMP/bbr-sbin/modprobe"
+    chmod +x "$TMP/bbr-sbin/sysctl" "$TMP/bbr-sbin/modprobe"
+    export BBR_TEST_LOADED="$TMP/loaded-module"
+    BBR_TOOL_PATH="$TMP/bbr-sbin"
+    PATH="$TMP/empty-path"
+    eq "$(bbr_find_tool sysctl)" "$TMP/bbr-sbin/sysctl" 'sbin sysctl lookup'
+    eq "$(bbr_sysctl -n net.ipv4.tcp_available_congestion_control)" 'reno cubic bbr' 'sbin sysctl invocation'
+    eq "$(bbr_find_tool modprobe)" "$TMP/bbr-sbin/modprobe" 'sbin modprobe lookup'
+    bbr_run_tool modprobe tcp_bbr
+    eq "$PATH" "$TMP/empty-path" 'caller PATH is preserved'
+    read -r loaded < "$BBR_TEST_LOADED"
+    eq "$loaded" tcp_bbr 'sbin modprobe invocation'
+)
+echo 'PASS: sysctl and modprobe work without sbin in PATH'
+
+(
+    source "$ROOT/lib/bbr.sh"
+    BBR_MODULE_ROOT="$TMP/kernel-modules" BBR_BOOT_ROOT="$TMP/kernel-boot" BBR_PROC_ROOT="$TMP/kernel-proc"
+    fixture_kernel=6.1.0-fixture-amd64
+    mkdir -p "$BBR_MODULE_ROOT/$fixture_kernel" "$BBR_BOOT_ROOT" "$BBR_PROC_ROOT/sys/kernel"
+    tools_ready=0 files_present=1 stale_index=0 permission_denied=0 interface_error=0
+    available='reno cubic' installed_tools='' apt_calls='' updates=0 repair_target=''
+    uname() { printf '%s\n' "$fixture_kernel"; }
+    bbr_find_tool() {
+        case "$1" in
+            sysctl|modprobe) [ "$tools_ready" = 1 ] || return 1;;
+            apt-get|apt-cache|dpkg-query|depmod) ;;
+            *) return 1;;
+        esac
+        printf '%s\n' "$1"
+    }
+    smart_install() {
+        [[ ":$PATH:" == *:/usr/sbin:* && ":$PATH:" == *:/sbin:* ]] || fail 'package install lacks sbin PATH'
+        installed_tools="$*"; tools_ready=1
+    }
+    apt_update_once() { updates=$((updates+1)); }
+    bbr_run_tool() {
+        case "$1" in
+            sysctl)
+                [ "$tools_ready" = 1 ] || return 127
+                if [ "$interface_error" = 1 ]; then echo 'sysctl: permission denied on TCP interface' >&2; return 1; fi
+                printf '%s\n' "$available";;
+            modprobe)
+                [ "$tools_ready" = 1 ] || return 127
+                [ "$2" != sch_fq ] || return 0
+                if [ "$permission_denied" = 1 ]; then echo 'modprobe: ERROR: Operation not permitted' >&2; return 1; fi
+                if [ "$2" = tcp_bbr ] && [ "$files_present" = 1 ]; then available='reno cubic bbr'; return 0; fi
+                echo "modprobe: FATAL: Module $2 not found in directory $BBR_MODULE_ROOT/$fixture_kernel" >&2
+                return 1;;
+            depmod) [ "$stale_index" != 1 ] || files_present=1;;
+            apt-cache)
+                if [ "$3" = "$repair_target" ]; then printf '  Candidate: 1.0\n'; else printf '  Candidate: (none)\n'; fi;;
+            dpkg-query) printf 'install ok installed';;
+            apt-get)
+                [[ ":$PATH:" == *:/usr/sbin:* && ":$PATH:" == *:/sbin:* ]] || fail 'kernel package install lacks sbin PATH'
+                apt_calls="$apt_calls $*"
+                [ "${*: -1}" != "$repair_target" ] || files_present=1;;
+            *) fail "unexpected BBR tool: $*";;
+        esac
+    }
+    SEC_PLATFORM=debian
+    prepare_bbr_kernel
+    eq "$installed_tools" 'procps kmod' 'minimal image dependencies'
+    eq "$apt_calls" '' 'loaded BBR needs no kernel package'
+    eq "$(available_bbr_variants)" bbr 'registration after module load'
+    for spec in 'debian 12 6.1.0-fixture-amd64' 'debian 13 6.12.0-fixture-amd64' 'ubuntu 24.04 6.8.0-fixture-generic'; do
+        read -r SEC_PLATFORM SEC_OS_VERSION fixture_kernel <<< "$spec"
+        mkdir -p "$BBR_MODULE_ROOT/$fixture_kernel"
+        available='reno cubic' files_present=0 apt_calls='' updates=0
+        if [ "$SEC_PLATFORM" = debian ]; then repair_target="linux-image-$fixture_kernel"
+        else repair_target="linux-modules-extra-$fixture_kernel"; fi
+        prepare_bbr_kernel
+        eq "$(available_bbr_variants)" bbr 'registered after exact ABI repair'
+        eq "$updates" 1 'APT index refresh before module repair'
+        case "$apt_calls" in *"install -y --no-install-recommends --reinstall $repair_target") ;; *) fail 'wrong kernel repair package';; esac
+        case "$apt_calls" in *linux-image-amd64*|*linux-generic*) fail 'kernel metapackage installed';; esac
+    done
+    available='reno cubic' files_present=0 stale_index=1 apt_calls=''
+    prepare_bbr_kernel
+    eq "$apt_calls" '' 'stale depmod index repaired without package installation'
+    available='reno cubic' files_present=0 stale_index=0 permission_denied=1 apt_calls=''
+    if prepare_bbr_kernel > "$TMP/bbr-permission.log" 2>&1; then fail 'module privilege failure accepted'; fi
+    eq "$apt_calls" '' 'permission failure does not reinstall modules'
+    grep -q 'Operation not permitted' "$TMP/bbr-permission.log" || fail 'actual module error lost'
+    permission_denied=0
+    printf '# CONFIG_TCP_CONG_BBR is not set\n' > "$BBR_BOOT_ROOT/config-$fixture_kernel"
+    if prepare_bbr_kernel > "$TMP/bbr-config.log" 2>&1; then fail 'explicitly disabled BBR accepted'; fi
+    grep -q '未编译 CONFIG_TCP_CONG_BBR' "$TMP/bbr-config.log" || fail 'kernel config diagnostic missing'
+    eq "$apt_calls" '' 'disabled kernel does not reinstall modules'
+    rm -f "$BBR_BOOT_ROOT/config-$fixture_kernel"
+    printf '1\n' > "$BBR_PROC_ROOT/sys/kernel/modules_disabled"
+    if prepare_bbr_kernel > "$TMP/bbr-disabled.log" 2>&1; then fail 'module load lockdown accepted'; fi
+    grep -q 'modules_disabled=1' "$TMP/bbr-disabled.log" || fail 'module lockdown diagnostic missing'
+    eq "$apt_calls" '' 'module lockdown does not reinstall modules'
+    rm -f "$BBR_PROC_ROOT/sys/kernel/modules_disabled"
+    repair_target=''
+    if prepare_bbr_kernel > "$TMP/bbr-no-candidate.log" 2>&1; then fail 'missing exact ABI candidate accepted'; fi
+    eq "$apt_calls" '' 'no current ABI candidate does not install another kernel'
+    interface_error=1
+    if prepare_bbr_kernel > "$TMP/bbr-interface.log" 2>&1; then fail 'unreadable TCP interface accepted'; fi
+    grep -q 'sysctl: permission denied on TCP interface' "$TMP/bbr-interface.log" || fail 'actual interface error lost'
+    eq "$apt_calls" '' 'unreadable TCP interface does not reinstall modules'
+)
+echo 'PASS: minimal-image dependencies, Debian 12/13 exact ABI repair, Ubuntu extra, depmod and actionable failures'
+
 BBR_SYSCTL_FILE="$TMP/sysctl/bbr.conf"
 BBR_BACKUP_ROOT="$TMP/bbr-backups"
+BBR_MODULE_ROOT="$TMP/no-live-modules" BBR_BOOT_ROOT="$TMP/no-live-boot" BBR_PROC_ROOT="$TMP/no-live-proc"
+SEC_PLATFORM=test
+bbr_find_tool() { printf '%s\n' "$1"; }
 state_algo=cubic state_qdisc=pfifo_fast available='reno cubic' failure=0 conflict=0 container=none
 sysctl() {
     case "$*" in

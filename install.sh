@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # <SEC_SCRIPT_MARKER_v2.3>
-# SEC_TOOLBOX_VERSION=4.3.0
-# install.sh - Linux 安全工具箱主控台
+# SEC_TOOLBOX_VERSION=4.4.0
+# install.sh - Linux 服务器工具箱主控台
 # 特性：版本自检 | 本地模式 | BBR 多版本 | 网络加速中心 | 统一 emoji
 
 export LC_ALL=C
@@ -24,10 +24,10 @@ done
 export SEC_LOCAL_MODE
 
 # --- 配置 ---
-GITHUB_BASE="https://gh-proxy.org/raw.githubusercontent.com/aichenshidelibing/Security-scan-script/main"
-GITHUB_RAW_BASE="https://github.com/aichenshidelibing/Security-scan-script/raw/refs/heads/main"
+GITHUB_BASE="https://gh-proxy.org/https://raw.githubusercontent.com/aichenshidelibing/linux-server-toolbox/main"
+GITHUB_RAW_BASE="https://github.com/aichenshidelibing/linux-server-toolbox/raw/refs/heads/main"
 TAG_MARKER="<SEC_SCRIPT_MARKER_v2.3>"
-SEC_TOOLBOX_VERSION="${SEC_TOOLBOX_VERSION:-4.3.0}"
+SEC_TOOLBOX_VERSION="${SEC_TOOLBOX_VERSION:-4.4.0}"
 SEC_TOOLBOX_VERSION_URL="${SEC_TOOLBOX_VERSION_URL:-$GITHUB_BASE/install.sh}"
 SEC_UPDATE_CHECK="${SEC_UPDATE_CHECK:-1}"
 
@@ -74,7 +74,7 @@ show_dashboard() {
     local user_now=$(whoami)
 
     ui_header
-    echo -e "${BOLD}${CYAN}           ${I_MAIN} Linux Security Toolbox v${SEC_TOOLBOX_VERSION}${mode_tag} ${RESET}"
+    echo -e "${BOLD}${CYAN}           ${I_MAIN} Linux Server Toolbox v${SEC_TOOLBOX_VERSION}${mode_tag} ${RESET}"
     ui_header
     printf "  ${I_SYS} 系统: ${WHITE}%-30s ${GREY} IP: ${WHITE}%-15s${RESET}\n" "${os_info:0:30}" "$ip_addr"
     printf "  ${GREY}⏰ 时间: ${WHITE}%-30s ${GREY} 用户: ${WHITE}%-15s${RESET}\n" "$time_now" "$user_now"
@@ -85,7 +85,7 @@ show_dashboard() {
 download_script() {
     local name="$1"
     case "$name" in
-        system-hardening.sh|ssh-policy.sh|ping-control.sh|network-acceleration.sh|docker-swap.sh|dns-manager.sh|lib/docker.sh|lib/swap.sh|lib/certificate.sh|lib/platform.sh|lib/apt.sh|lib/bbr.sh|lib/apt-rewrite.awk|platforms/debian.sh|platforms/ubuntu.sh|platforms/rhel.sh) ;;
+        system-hardening.sh|ssh-policy.sh|ping-control.sh|network-acceleration.sh|miscellaneous.sh|dns-manager.sh|lib/docker.sh|lib/swap.sh|lib/certificate.sh|lib/platform.sh|lib/apt.sh|lib/bbr.sh|lib/fail2ban.sh|lib/apt-rewrite.awk|platforms/debian.sh|platforms/ubuntu.sh|platforms/rhel.sh) ;;
         *) ui_fail "无效组件路径: $name"; return 1 ;;
     esac
     local url="${GITHUB_BASE}/${name}" mirror
@@ -94,7 +94,7 @@ download_script() {
     if [ -f "$mirror_file" ]; then
         while IFS= read -r mirror || [ -n "$mirror" ]; do
             [[ "$mirror" =~ ^https://[^[:space:]]+$ ]] || continue
-            url="${mirror%/}/aichenshidelibing/Security-scan-script/main/${name}"
+            url="${mirror%/}/aichenshidelibing/linux-server-toolbox/main/${name}"
             break
         done < "$mirror_file"
     fi
@@ -145,7 +145,7 @@ ensure_platform() {
 }
 download_module() {
     local name="$1" part
-    if [ "$name" = docker-swap.sh ]; then
+    if [ "$name" = miscellaneous.sh ]; then
         for part in lib/platform.sh lib/docker.sh lib/swap.sh lib/certificate.sh; do
             download_script "$part" || return 1
         done
@@ -154,7 +154,7 @@ download_module() {
         download_script lib/platform.sh || return 1
         source ./lib/platform.sh
         detect_platform || return 1
-        for part in lib/apt.sh lib/bbr.sh lib/apt-rewrite.awk "platforms/$SEC_PLATFORM.sh" ssh-policy.sh; do
+        for part in lib/apt.sh lib/bbr.sh lib/fail2ban.sh lib/apt-rewrite.awk "platforms/$SEC_PLATFORM.sh" ssh-policy.sh; do
             download_script "$part" || return 1
         done
     fi
@@ -190,7 +190,7 @@ check_update() {
 
 # --- 本地自检：语法与基础完整性 ---
 self_check() {
-    local scripts="install.sh system-hardening.sh ssh-policy.sh ping-control.sh network-acceleration.sh docker-swap.sh dns-manager.sh lib/docker.sh lib/swap.sh lib/certificate.sh lib/platform.sh lib/apt.sh lib/bbr.sh platforms/${SEC_PLATFORM:-unknown}.sh"
+    local scripts="install.sh system-hardening.sh ssh-policy.sh ping-control.sh network-acceleration.sh miscellaneous.sh dns-manager.sh lib/docker.sh lib/swap.sh lib/certificate.sh lib/platform.sh lib/apt.sh lib/bbr.sh lib/fail2ban.sh platforms/${SEC_PLATFORM:-unknown}.sh"
     local failed=0 err
     err=$(mktemp) || return 1
 
@@ -235,7 +235,7 @@ menu_download() {
         echo " [3] 下载 ping-control.sh (网络隐身/禁Ping)"
         ui_line
         echo " [4] 拉取 network-acceleration.sh (WARP + GitHub加速源自动配置 - 按需)"
-        echo " [5] 下载 docker-swap.sh (Docker / Swap 管理 - 按需)"
+        echo " [5] 下载 miscellaneous.sh (杂项：Docker / Swap / 证书 - 按需)"
         echo " [6] 下载 dns-manager.sh (多源判定并配置 DNS - 按需)"
         echo " [a] 一键更新所有脚本 (All)"
         echo " [q] 返回主菜单"
@@ -248,10 +248,10 @@ menu_download() {
             2) download_module "ssh-policy.sh"; sleep 1 ;;
             3) download_module "ping-control.sh"; sleep 1 ;;
             4) download_script "network-acceleration.sh"; sleep 1 ;;
-            5) download_module "docker-swap.sh"; sleep 1 ;;
+            5) download_module "miscellaneous.sh"; sleep 1 ;;
             6) download_script "dns-manager.sh"; sleep 1 ;;
             a|A) local failed=0
-                for s in system-hardening.sh ssh-policy.sh ping-control.sh network-acceleration.sh docker-swap.sh dns-manager.sh; do download_module "$s" || failed=1; done
+                for s in system-hardening.sh ssh-policy.sh ping-control.sh network-acceleration.sh miscellaneous.sh dns-manager.sh; do download_module "$s" || failed=1; done
                 if [ "$failed" -eq 0 ]; then ui_ok "同步完成。"; else ui_fail "部分脚本下载失败，已保留原文件。"; fi
                 sleep 1; return ;;
             q|Q) return ;;
@@ -306,8 +306,8 @@ main_menu() {
         echo -e "     ${GREY}└─ 开启或关闭禁 Ping / 隐藏服务器存活状态${RESET}"
         [ -f "network-acceleration.sh" ] && { printf " [4] %-30s [状态: %s]\n" "出口与加速源 (network-acceleration.sh)" "$(st network-acceleration.sh)"; echo -e "     ${GREY}└─ WARP 安装 / GitHub 镜像源自动配置${RESET}"; }
         ui_line
-        printf " [5] %-30s [状态: %s]\n" "Docker / Swap (docker-swap.sh)" "$(st docker-swap.sh)"
-        echo -e "     ${GREY}└─ Docker 安装源自动兜底 / 可信镜像配置 / Swap 容量建议${RESET}"
+        printf " [5] %-30s [状态: %s]\n" "杂项 (miscellaneous.sh)" "$(st miscellaneous.sh)"
+        echo -e "     ${GREY}└─ Docker 安装源自动兜底 / 可信镜像配置 / Swap / 证书申请与续期${RESET}"
         printf " [6] %-30s [状态: %s]\n" "智能 DNS (dns-manager.sh)" "$(st dns-manager.sh)"
         echo -e "     ${GREY}└─ 多地理源投票判定，检查托管方式后配置适用 DNS${RESET}"
         echo " [7] 本地自检 (检查脚本语法)"
@@ -326,7 +326,7 @@ main_menu() {
                     2) S=ssh-policy.sh ;;
                     3) S=ping-control.sh ;;
                     4) S=network-acceleration.sh ;;
-                    5) S=docker-swap.sh ;;
+                    5) S=miscellaneous.sh ;;
                     6) S=dns-manager.sh ;;
                 esac
                 if [ -f "$S" ]; then bash ./"$S"
@@ -352,7 +352,7 @@ printf "检测到: %s %s (%s)，适配: %s\n" "$SEC_OS_ID" "$SEC_OS_VERSION" "$S
 
 # 基础加固与 SSH 策略默认自动下载；其他模块按需获取。
 NEED_INIT=0
-for core in system-hardening.sh ssh-policy.sh lib/apt.sh lib/bbr.sh lib/apt-rewrite.awk "platforms/$SEC_PLATFORM.sh"; do
+for core in system-hardening.sh ssh-policy.sh lib/apt.sh lib/bbr.sh lib/fail2ban.sh lib/apt-rewrite.awk "platforms/$SEC_PLATFORM.sh"; do
     [ ! -f "$core" ] && NEED_INIT=1
 done
 

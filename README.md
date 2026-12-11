@@ -1,6 +1,6 @@
-# Linux Security Toolbox
+# Linux Server Toolbox
 
-一个面向 Linux 服务器的交互式安全审计与加固工具箱。项目包含主控台、基础加固、SSH 密钥配置和禁 Ping 管理等模块，适合在自有服务器、授权运维或防御性安全检查场景中使用。
+一个面向 Linux 服务器的交互式服务器管理与安全加固工具箱。项目包含主控台、基础加固、SSH 密钥配置和禁 Ping 管理等模块，适合在自有服务器、授权运维或防御性安全检查场景中使用。
 
 > ⚠️ 本工具会修改系统配置。运行前请确认你拥有服务器管理权限，并建议先创建快照或备份关键配置。
 
@@ -13,7 +13,7 @@
 | `ssh-policy.sh` | SSH 策略中心 | 生成/部署 ED25519 密钥、修改 SSH 端口、密码登录策略、Root 登录策略、备份回滚 | 高，强确认 |
 | `ping-control.sh` | 禁 Ping 管理 | 通过 sysctl / 防火墙管理 ICMP Echo | 中 |
 | `network-acceleration.sh` | 网络加速 | 安装 WARP、配置 GitHub 加速源 | 中，逐项确认 |
-| `docker-swap.sh` | Docker / Swap / 证书 | Docker 安装源兜底、可信镜像配置、Swap 管理、ACME 证书申请与续期 | 高，逐项确认 |
+| `miscellaneous.sh` | 杂项（Docker / Swap / 证书） | Docker 安装源兜底、可信镜像配置、Swap 管理、ACME 证书申请与续期 | 高，逐项确认 |
 | `dns-manager.sh` | 智能 DNS | 多个国家代码服务投票判定地区，安全配置适用 DNS | 中，逐项确认 |
 
 ## 快速开始
@@ -23,7 +23,7 @@
 ### 官方源
 
 ```bash
-wget -qO install.sh https://raw.githubusercontent.com/aichenshidelibing/Security-scan-script/refs/heads/main/install.sh
+wget -qO install.sh https://raw.githubusercontent.com/aichenshidelibing/linux-server-toolbox/refs/heads/main/install.sh
 chmod +x install.sh
 ./install.sh
 ```
@@ -31,7 +31,7 @@ chmod +x install.sh
 ### GitHub 访问困难时
 
 ```bash
-wget -qO install.sh https://gh-proxy.org/https://raw.githubusercontent.com/aichenshidelibing/Security-scan-script/refs/heads/main/install.sh
+wget -qO install.sh https://gh-proxy.org/https://raw.githubusercontent.com/aichenshidelibing/linux-server-toolbox/refs/heads/main/install.sh
 chmod +x install.sh
 ./install.sh
 ```
@@ -51,7 +51,7 @@ chmod +x install.sh
 - `[2]` SSH 策略中心：密钥部署、改端口、密码登录、Root 登录和回滚。
 - `[3]` 网络隐身：管理禁 Ping 策略。
 - `[4]` 网络加速：安装 WARP、配置 GitHub 加速源。
-- `[5]` Docker / Swap：按需安装 Docker、配置可信镜像和创建交换文件。
+- `[5]` 杂项：安装 Docker、配置可信镜像、创建交换文件、申请与续期证书。
 - `[6]` 智能 DNS：综合三个地区查询服务结果，检测 DNS 管理方式后配置。
 - `[7]` 本地自检：检查脚本 Bash 语法。
 - `[8]` 智能清理：清理本工具箱子脚本。
@@ -62,21 +62,22 @@ chmod +x install.sh
 修改脚本后建议先运行：
 
 ```bash
-for script in install.sh system-hardening.sh ssh-policy.sh ping-control.sh network-acceleration.sh docker-swap.sh dns-manager.sh lib/*.sh platforms/*.sh tests/*.sh; do
+for script in install.sh system-hardening.sh ssh-policy.sh ping-control.sh network-acceleration.sh miscellaneous.sh dns-manager.sh lib/*.sh platforms/*.sh tests/*.sh; do
     bash -n "$script" || exit 1
 done
 awk -f lib/apt-rewrite.awk /dev/null
 bash tests/platform-apt-bbr.sh
-bash tests/docker-swap.sh
+bash tests/miscellaneous.sh
 bash tests/dns-manager.sh
 bash tests/certificate.sh
+bash tests/fail2ban.sh
 bash tests/regression.sh
 ```
 
 如果已安装 shellcheck，也可以进一步检查：
 
 ```bash
-shellcheck install.sh system-hardening.sh ssh-policy.sh ping-control.sh network-acceleration.sh docker-swap.sh
+shellcheck install.sh system-hardening.sh ssh-policy.sh ping-control.sh network-acceleration.sh miscellaneous.sh
 ```
 
 回归测试使用临时目录和模拟服务命令，不会修改系统 SSH、防火墙或安装软件；
@@ -139,16 +140,28 @@ APT 换源默认不选中；签名检查始终保留，不使用 `trusted=yes` �
 不自动执行远程脚本，不复制其换内核/修改 GRUB/重启流程。
 
 1. 默认不选中，执行时额外输入 `ENABLE BBR`。
-2. 拒绝在可识别的容器内修改共享内核。
-3. 尝试加载当前运行内核已安装的 `tcp_bbr` / `tcp_bbr2` / `tcp_bbr3` 模块。
-4. 保留已经启用的 BBR；否则按明确注册名称 `bbr3`、`bbr2`、`bbr` 顺序选择。
-5. 检查已有 sysctl 冲突，备份运行值和托管文件，应用后读回验证；失败恢复。
-6. 写入 `/etc/sysctl.d/99-zz-sec-toolbox-bbr.conf`，备份位于 `/var/backups/sec-toolbox/bbr/`。
+2. 检查当前运行内核，拒绝在可识别的容器内修改共享内核；Debian 的发行版版本不等于实际运行内核。
+3. 自动检查标准系统路径中的 `sysctl`、`modprobe`，必要时安装发行版的 procps/kmod 工具，尝试加载 `tcp_bbr` / `tcp_bbr2` / `tcp_bbr3`。
+4. 未注册算法时显示模块缺失、加载权限、内核配置等具体原因；只通过 APT 修复与 `uname -r` 精确匹配的内核模块包，保留现有签名验证，不自动更换内核。
+5. 保留已经启用的 BBR；否则按明确注册名称 `bbr3`、`bbr2`、`bbr` 顺序选择。
+6. 检查已有 sysctl 冲突，备份运行值和托管文件，应用后读回验证；失败恢复。
+7. 写入 `/etc/sysctl.d/99-zz-sec-toolbox-bbr.conf`，备份位于 `/var/backups/sec-toolbox/bbr/`。
 
 **不宣称自动选择了“该内核能运行的最高 BBR 代际”。** Google 的 BBRv3 源码仍可注册为
-`bbr`；版本号、模块名和 `uname -r` 都不足以准确推断。现有内核没有 BBR 时停止并提示升级，
-不下载不匹配的 `.ko`，不自动更换第三方内核。模块发现可能加载额外模块，失败回滚不卸载模块。
-`fq` 默认值不表示既有网卡队列立即改变，且开启 BBR 不保证所有链路提速。
+`bbr`；版本号、模块名和 `uname -r` 都不足以准确推断。不会下载不匹配的 `.ko` 或第三方内核。
+模块发现可能加载额外模块，失败回滚不卸载模块或软件包。`fq` 默认值不表示既有网卡队列立即改变，
+且开启 BBR 不保证所有链路提速。
+
+### Fail2ban SSH 防护
+
+在基础加固中手动选择后，安装 Fail2ban、Python journal 支持与 nftables。优先读取 systemd journal，
+无可用 journal 时使用 `/var/log/auth.log` 或 `/var/log/secure`；没有认证日志则停止并说明原因。
+从 `sshd -T` 读取实际配置端口，并检查 systemd socket 的监听端口，避免只保护默认 22。
+
+只写入 `/etc/fail2ban/jail.d/zz-sec-toolbox-sshd.local`，保留现有 `jail.local` 和其他 jail。
+应用前校验完整配置，重启后检查 SSH jail、端口与日志后端，再启用开机启动。失败恢复原托管配置
+和服务状态，已安装软件包保留；备份位于 `/var/backups/sec-toolbox/fail2ban/`。
+状态检查要求服务运行且 SSH jail 可查询，安装了可执行文件不等于已开启防护。
 
 ### 智能 DNS
 
@@ -165,19 +178,20 @@ lib/platform.sh            发行版白名单和适配加载
 lib/apt.sh                 三家镜像排序、验证和回滚
 lib/apt-rewrite.awk         保留原格式的源改写
 lib/bbr.sh                 当前内核 BBR 检测与配置
+lib/fail2ban.sh            SSH 防暴力破解安装、校验和回滚
 platforms/debian.sh         Debian 版本、仓库和架构规则
 platforms/ubuntu.sh         Ubuntu LTS / ubuntu-ports 规则
 platforms/rhel.sh           RPM 系隔离边界，保留厂商仓库
 ssh-policy.sh            SSH 策略中心
 ping-control.sh          Ping 管理
 network-acceleration.sh  WARP 与 GitHub 加速源
-docker-swap.sh           Docker 与 Swap 管理
+miscellaneous.sh         杂项：Docker、Swap 与证书管理
 dns-manager.sh           多源地区判定与 DNS 配置
 lib/certificate.sh       ACME 证书申请与续期管理
 ```
 
 安装器先读取 `/etc/os-release`，只下载当前系统的一个适配文件及公共依赖。
-直接使用 `system-hardening.sh` 必须保留 `lib/` 和相应 `platforms/` 文件。已有旧版安装器仍引用旧模块名，请按“快速开始”重新获取 `install.sh`。
+直接使用 `system-hardening.sh` 必须保留 `lib/` 和相应 `platforms/` 文件。仓库现名为 `linux-server-toolbox`，杂项入口为 `miscellaneous.sh`。已有安装请按“快速开始”重新获取 `install.sh`，再在下载中心更新基础加固与杂项模块；旧安装器不能自动识别新文件名。已生成的 `/etc/sec-toolbox` 等配置、备份及证书路径保持兼容。
 `--local` 不下载缺失依赖。下载校验检查标记与语法，不等同于密码学签名校验。
 
 ### 查阅资料
@@ -190,10 +204,10 @@ lib/certificate.sh       ACME 证书申请与续期管理
 - [Teddysun BBR](https://github.com/teddysun/across/blob/master/bbr.sh)
 - [Linux-NetSpeed](https://github.com/ylx2016/Linux-NetSpeed)
 
-## Docker / Swap 管理
+## 杂项管理（Miscellaneous）
 
 主菜单 `[9] → [5]` 下载模块和依赖，再从主菜单 `[5]` 打开。
-完整仓库也可运行 `sudo bash docker-swap.sh`，需保留 `lib/platform.sh`、`lib/docker.sh`、`lib/swap.sh`、`lib/certificate.sh`。
+完整仓库也可运行 `sudo bash miscellaneous.sh`，需保留 `lib/platform.sh`、`lib/docker.sh`、`lib/swap.sh`、`lib/certificate.sh`。
 
 ### Docker 安装
 
@@ -243,7 +257,7 @@ API 可达不代表所有镜像层均可下载，也不保证镜像代理行为�
 
 ### 获取证书并自动续期
 
-Docker / Swap 菜单 `[5]` 可为一个域名申请证书，并选择是否启用自动续期。证书颁发机构可选 Let's Encrypt 或 LiteSSL；LiteSSL 账户需提供 CA 签发的 EAB KID 和 HMAC。脚本使用 acme.sh，通过 HTTP-01 standalone 模式验证域名。
+杂项菜单 `[5]` 可为一个域名申请证书，并选择是否启用自动续期。证书颁发机构可选 Let's Encrypt 或 LiteSSL；LiteSSL 账户需提供 CA 签发的 EAB KID 和 HMAC。脚本使用 acme.sh，通过 HTTP-01 standalone 模式验证域名。
 
 此模式要求域名的全部 A/AAAA 记录指向本机或本机出口公网地址，申请时 TCP 80 空闲，且云防火墙、主机防火墙与 NAT 对外放行 TCP 80。不会停止现有 Web 服务、自动配置 DNS、申请通配符证书或自动重载业务服务。启用续期后，systemd 定时器每天运行两次；续期成功后证书文件会更新，但应用需由管理员自行配置重载。证书文件写入 `/etc/ssl/sec-toolbox/certs/<域名>/`，私钥权限为 600。
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # <SEC_SCRIPT_MARKER_v2.3>
-# ACME certificate issuance for Docker/Swap hosts.
+# ACME certificate issuance for server hosts.
 # Only HTTP-01 standalone mode is offered: port 80 must be free and reachable.
 
 CERT_ACME_HOME=${CERT_ACME_HOME:-/var/lib/sec-toolbox/acme}
