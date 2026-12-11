@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # <SEC_SCRIPT_MARKER_v2.3>
-# SEC_TOOLBOX_VERSION=4.4.0
+# SEC_TOOLBOX_VERSION=4.5.0
 # install.sh - Linux 服务器工具箱主控台
 # 特性：版本自检 | 本地模式 | BBR 多版本 | 网络加速中心 | 统一 emoji
 
@@ -27,7 +27,7 @@ export SEC_LOCAL_MODE
 GITHUB_BASE="https://gh-proxy.org/https://raw.githubusercontent.com/aichenshidelibing/linux-server-toolbox/main"
 GITHUB_RAW_BASE="https://github.com/aichenshidelibing/linux-server-toolbox/raw/refs/heads/main"
 TAG_MARKER="<SEC_SCRIPT_MARKER_v2.3>"
-SEC_TOOLBOX_VERSION="${SEC_TOOLBOX_VERSION:-4.4.0}"
+SEC_TOOLBOX_VERSION="${SEC_TOOLBOX_VERSION:-4.5.0}"
 SEC_TOOLBOX_VERSION_URL="${SEC_TOOLBOX_VERSION_URL:-$GITHUB_BASE/install.sh}"
 SEC_UPDATE_CHECK="${SEC_UPDATE_CHECK:-1}"
 
@@ -85,7 +85,7 @@ show_dashboard() {
 download_script() {
     local name="$1"
     case "$name" in
-        system-hardening.sh|ssh-policy.sh|ping-control.sh|network-acceleration.sh|miscellaneous.sh|dns-manager.sh|lib/docker.sh|lib/swap.sh|lib/certificate.sh|lib/platform.sh|lib/apt.sh|lib/bbr.sh|lib/fail2ban.sh|lib/apt-rewrite.awk|platforms/debian.sh|platforms/ubuntu.sh|platforms/rhel.sh) ;;
+        system-hardening.sh|ssh-policy.sh|ping-control.sh|network-acceleration.sh|miscellaneous.sh|dns-manager.sh|local-server.sh|lib/docker.sh|lib/swap.sh|lib/certificate.sh|lib/platform.sh|lib/apt.sh|lib/bbr.sh|lib/fail2ban.sh|lib/apt-rewrite.awk|platforms/debian.sh|platforms/ubuntu.sh|platforms/rhel.sh) ;;
         *) ui_fail "无效组件路径: $name"; return 1 ;;
     esac
     local url="${GITHUB_BASE}/${name}" mirror
@@ -190,7 +190,7 @@ check_update() {
 
 # --- 本地自检：语法与基础完整性 ---
 self_check() {
-    local scripts="install.sh system-hardening.sh ssh-policy.sh ping-control.sh network-acceleration.sh miscellaneous.sh dns-manager.sh lib/docker.sh lib/swap.sh lib/certificate.sh lib/platform.sh lib/apt.sh lib/bbr.sh lib/fail2ban.sh platforms/${SEC_PLATFORM:-unknown}.sh"
+    local scripts="install.sh system-hardening.sh ssh-policy.sh ping-control.sh network-acceleration.sh miscellaneous.sh dns-manager.sh local-server.sh lib/docker.sh lib/swap.sh lib/certificate.sh lib/platform.sh lib/apt.sh lib/bbr.sh lib/fail2ban.sh platforms/${SEC_PLATFORM:-unknown}.sh"
     local failed=0 err
     err=$(mktemp) || return 1
 
@@ -237,11 +237,12 @@ menu_download() {
         echo " [4] 拉取 network-acceleration.sh (WARP + GitHub加速源自动配置 - 按需)"
         echo " [5] 下载 miscellaneous.sh (杂项：Docker / Swap / 证书 - 按需)"
         echo " [6] 下载 dns-manager.sh (多源判定并配置 DNS - 按需)"
+        echo " [7] 下载 local-server.sh (本地服务器：IP / DNS / 网络诊断 - 按需)"
         echo " [a] 一键更新所有脚本 (All)"
         echo " [q] 返回主菜单"
         ui_line
         echo -ne "${CYAN}请输入选择: ${RESET}"
-        read -r dl_choice
+        read -r dl_choice || return 0
 
         case "$dl_choice" in
             1) download_module "system-hardening.sh"; sleep 1 ;;
@@ -250,8 +251,9 @@ menu_download() {
             4) download_script "network-acceleration.sh"; sleep 1 ;;
             5) download_module "miscellaneous.sh"; sleep 1 ;;
             6) download_script "dns-manager.sh"; sleep 1 ;;
+            7) download_module "local-server.sh"; sleep 1 ;;
             a|A) local failed=0
-                for s in system-hardening.sh ssh-policy.sh ping-control.sh network-acceleration.sh miscellaneous.sh dns-manager.sh; do download_module "$s" || failed=1; done
+                for s in system-hardening.sh ssh-policy.sh ping-control.sh network-acceleration.sh miscellaneous.sh dns-manager.sh local-server.sh; do download_module "$s" || failed=1; done
                 if [ "$failed" -eq 0 ]; then ui_ok "同步完成。"; else ui_fail "部分脚本下载失败，已保留原文件。"; fi
                 sleep 1; return ;;
             q|Q) return ;;
@@ -313,13 +315,15 @@ main_menu() {
         echo " [7] 本地自检 (检查脚本语法)"
         echo " [8] 智能清理 (清理所有工具脚本)"
         echo " [9] 下载中心 (单独下载或批量更新)"
+        printf " [10] %-30s [状态: %s]\n" "本地服务器 (local-server.sh)" "$(st local-server.sh)"
+        echo -e "     ${GREY}└─ IP / DNS 配置、网络诊断与计时回滚${RESET}"
         echo " [q] 退出主控台"
         ui_line
         echo -ne "${CYAN}请选择操作编号: ${RESET}"
-        read -r CHOICE
+        read -r CHOICE || return 0
 
         case "$CHOICE" in
-            [1-6])
+            [1-6]|10)
                 local S
                 case "$CHOICE" in
                     1) S=system-hardening.sh ;;
@@ -328,6 +332,7 @@ main_menu() {
                     4) S=network-acceleration.sh ;;
                     5) S=miscellaneous.sh ;;
                     6) S=dns-manager.sh ;;
+                    10) S=local-server.sh ;;
                 esac
                 if [ -f "$S" ]; then bash ./"$S"
                 else ui_fail "$S 缺失，请先选 9 进入下载中心。"; sleep 2; fi ;;

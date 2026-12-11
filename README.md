@@ -15,6 +15,7 @@
 | `network-acceleration.sh` | 网络加速 | 安装 WARP、配置 GitHub 加速源 | 中，逐项确认 |
 | `miscellaneous.sh` | 杂项（Docker / Swap / 证书） | Docker 安装源兜底、可信镜像配置、Swap 管理、ACME 证书申请与续期 | 高，逐项确认 |
 | `dns-manager.sh` | 智能 DNS | 多个国家代码服务投票判定地区，安全配置适用 DNS | 中，逐项确认 |
+| `local-server.sh` | 本地服务器 | 统一查看与配置 IP / DNS、诊断网络，网络变更使用独立计时回滚 | 高，交互确认 |
 
 ## 快速开始
 
@@ -56,13 +57,20 @@ chmod +x install.sh
 - `[7]` 本地自检：检查脚本 Bash 语法。
 - `[8]` 智能清理：清理本工具箱子脚本。
 - `[9]` 下载中心：下载或更新子脚本。
+- `[10]` 本地服务器：IP / DNS 设置、网络诊断与计时回滚。
+
+### 4.5.0 更新
+
+新增独立单文件 `local-server.sh`，可从下载中心 `[7]` 获取，再由主菜单 `[10]` 打开。
+原主菜单 `[7]` 自检、`[8]` 清理和 `[9]` 下载中心的编号保持不变。
+升级现有安装时请先按“快速开始”重新下载 `install.sh`，再下载新模块；仅更新子脚本不会更新旧主控台菜单。
 
 ## 本地验证
 
 修改脚本后建议先运行：
 
 ```bash
-for script in install.sh system-hardening.sh ssh-policy.sh ping-control.sh network-acceleration.sh miscellaneous.sh dns-manager.sh lib/*.sh platforms/*.sh tests/*.sh; do
+for script in install.sh system-hardening.sh ssh-policy.sh ping-control.sh network-acceleration.sh miscellaneous.sh dns-manager.sh local-server.sh lib/*.sh platforms/*.sh tests/*.sh; do
     bash -n "$script" || exit 1
 done
 awk -f lib/apt-rewrite.awk /dev/null
@@ -71,13 +79,15 @@ bash tests/miscellaneous.sh
 bash tests/dns-manager.sh
 bash tests/certificate.sh
 bash tests/fail2ban.sh
+bash tests/local-server.sh
+bash tests/installer-local-server.sh
 bash tests/regression.sh
 ```
 
 如果已安装 shellcheck，也可以进一步检查：
 
 ```bash
-shellcheck install.sh system-hardening.sh ssh-policy.sh ping-control.sh network-acceleration.sh miscellaneous.sh
+shellcheck install.sh system-hardening.sh ssh-policy.sh ping-control.sh network-acceleration.sh miscellaneous.sh local-server.sh
 ```
 
 回归测试使用临时目录和模拟服务命令，不会修改系统 SSH、防火墙或安装软件；
@@ -169,6 +179,41 @@ APT 换源默认不选中；签名检查始终保留，不使用 `trusted=yes` �
 
 国内使用阿里、腾讯等公共 DNS，海外使用 Cloudflare、Google 和 Quad9。配置前检查 `systemd-resolved`、`NetworkManager`、`cloud-init`、`/etc/resolv.conf` 所有权和现有 DNS 设置；只在可确认的管理路径下应用，并验证解析，失败时尝试恢复备份。不会直接覆盖 `/etc/resolv.conf`。如果系统 DNS 由其他网络服务管理、存在冲突或当前环境不满足检查条件，脚本会拒绝修改并说明原因。国内外 DNS 的可达性仍取决于服务器网络策略。
 
+### 本地服务器 IP / DNS 与诊断
+
+主菜单 `[9] → [7]` 下载 `local-server.sh`，再从主菜单 `[10]` 打开。它是独立单文件，
+也可直接执行 `bash local-server.sh` 查看状态、运行诊断；修改网络和保存报告时使用 `sudo bash local-server.sh`。
+不需要本仓库的 `lib/` 文件，也不自动安装或接管网络管理器。
+
+可配置静态 IPv4/CIDR、同子网网关或无默认网关，切换 DHCP，单独修改 DNS。DNS 可填写内网 IPv4
+或 IPv6 地址；IP 配置提供手动 DNS、保留现有 DNS，以及 DHCP 下自动获取 DNS 三种选择。
+保留可识别的现有 IPv6 配置；本模块不提供新增/修改 IPv6 地址的界面。
+
+| 管理方式 | 可写范围 | 限制 |
+|----------|----------|------|
+| NetworkManager | 活动的普通 `auto` / `manual` IPv4 连接，静态 / DHCP / DNS | 必须唯一归属该管理器，使用连接 UUID 定位 |
+| Netplan | `/etc/netplan/*.yaml` 中唯一、简单的以太网接口定义 | 拒绝跨文件合并、YAML 锚点/别名、`match`、`set-name`、接口级 `renderer`，以及 `/run` / `/lib` 的额外 Netplan 配置；需要 Python PyYAML |
+| ifupdown | 唯一简单 `iface 网卡 inet static/dhcp` 段，支持 `source` / `source-directory` 包含文件 | 自定义钩子/复杂选项拒绝；手动 DNS 需要可执行的 `000resolvconf` 钩子及 `resolvconf` 命令，或可执行的 `resolved` 钩子及活动的 `systemd-resolved` 服务 |
+| 原生 systemd-networkd / 自定义网络 | 状态与诊断 | 不自动写入 `.network` 文件 |
+
+仅修改独立以太网卡；桥接、绑定、VLAN、无线、隧道及其他虚拟接口不自动配置。
+容器和存在 cloud-init 配置的系统拒绝写入。写入还需要运行中的 systemd、`systemd-run`、`flock`、
+`timeout`、`ip` 和 `/usr/bin/python3`；手动 DNS 变更须确认现有解析器的管理路径，不覆盖 `/etc/resolv.conf`。
+Netplan 保留现有 IPv6 RA 策略，路由器通告仍可能提供额外 DNS；运行校验检查所选 DNS 是否出现，不保证它们是唯一的解析地址。
+
+应用前显示差异，输入 `APPLY` 后先建立备份和由 systemd 执行的独立 **180 秒回滚计时器**。
+它使用私有引擎副本，终端或 SSH 中断后仍可执行。应用后检查地址、路由及所选 DNS 的运行值；
+当前终端有 **60 秒**输入 `KEEP` 保留，超时或其他输入立即尝试恢复，也可按屏幕给出的命令在新终端确认。
+Netplan 的 `apply` 可能重载其他接口；运行值校验不代表已验证真实 SSH 可达性，请从新地址另开连接测试。
+
+备份和日志保存在 `/var/lib/linux-server-toolbox/local-server/`。菜单 `[7]` 可确认或恢复未完成的事务；
+Netplan / ifupdown 的历史恢复会重新经过预览与计时事务。NetworkManager 历史快照暂不自动覆盖当前连接，
+需查看备份后重新配置。回滚执行失败时保留日志并提示通过本地控制台恢复。
+
+诊断查看地址、IPv4/IPv6 路由、解析器、邻居与监听端口，可按需测试网关 ICMP 和自选内网域名解析；
+网关不响应 ICMP 不直接判为网络中断。菜单 `[6]` 将状态报告保存到上述目录下的 `reports/`，权限为 root 私有 `0600`，
+报告包含内网地址。当前验证使用临时配置和模拟服务命令，不代表所有管理器和发行版已通过真机联网验证。
+
 ### 按系统下载
 
 ```text
@@ -187,6 +232,7 @@ ping-control.sh          Ping 管理
 network-acceleration.sh  WARP 与 GitHub 加速源
 miscellaneous.sh         杂项：Docker、Swap 与证书管理
 dns-manager.sh           多源地区判定与 DNS 配置
+local-server.sh          独立单文件：本地服务器 IP / DNS 与网络诊断
 lib/certificate.sh       ACME 证书申请与续期管理
 ```
 
